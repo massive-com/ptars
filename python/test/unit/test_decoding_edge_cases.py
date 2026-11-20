@@ -167,6 +167,34 @@ class TestFixedWidthMapKeys:
         ] == [[(1, "a")], [], [(2, "b"), (3, "c")]]
 
 
+class TestWrapperMerging:
+    """A wrapper repeated without its value keeps the earlier one, as in protobuf."""
+
+    VALUES = {
+        "double": 1.5,
+        "float": 1.5,
+        "int32": 5,
+        "int64": 5,
+        "uint32": 5,
+        "uint64": 5,
+        "bool": True,
+        "string": "a",
+        "bytes": b"a",
+    }
+
+    def test_wrappers_keep_their_value_when_repeated_empty(self):
+        full, empty = ExampleMessage(), ExampleMessage()
+        for kind, value in self.VALUES.items():
+            getattr(full, f"wrapped_{kind}_value").value = value
+            getattr(empty, f"wrapped_{kind}_value").SetInParent()
+        pool = HandlerPool([bench_pb2.DESCRIPTOR])
+        handler = pool.get_for_message(ExampleMessage.DESCRIPTOR)
+        payload = full.SerializeToString() + empty.SerializeToString()
+        row = handler.list_to_record_batch([payload]).to_pylist()[0]
+        values = {kind: row[f"wrapped_{kind}_value"] for kind in self.VALUES}
+        assert values == self.VALUES
+
+
 def _tag(field_number: int, wire_type: int) -> bytes:
     return bytes([(field_number << 3) | wire_type])
 
