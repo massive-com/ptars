@@ -341,3 +341,14 @@ class TestProto2Maps:
         payload = bytes([0x0A, 2, 0x08, 5, 0x0A, 3, 0x12, 1]) + b"a"
         batch = handler.list_to_record_batch([payload])
         assert batch["int_to_string"].to_pylist() == [[(5, ""), (0, "a")]]
+
+    def test_repeated_keys_keep_every_entry(self):
+        # In wire order: protobuf parsers keep only the last, but Arrow maps
+        # allow repeated keys.
+        pool = HandlerPool([proto2_pb2.DESCRIPTOR])
+        handler = pool.get_for_message(Proto2Maps.DESCRIPTOR)
+        payload = b"".join(
+            Proto2Maps(int_to_string={5: value}).SerializeToString() for value in "ab"
+        )
+        batch = handler.list_to_record_batch([payload])
+        assert batch["int_to_string"].to_pylist() == [[(5, "a"), (5, "b")]]
