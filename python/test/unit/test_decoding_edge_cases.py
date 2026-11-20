@@ -13,8 +13,9 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from google.type.date_pb2 import Date
 
 from ptars import HandlerPool, PtarsConfig
-from ptars_protos import bench_pb2, simple_pb2
+from ptars_protos import bench_pb2, proto2_pb2, simple_pb2
 from ptars_protos.bench_pb2 import ExampleEnum, ExampleMessage
+from ptars_protos.proto2_pb2 import Proto2Maps
 from ptars_protos.simple_pb2 import (
     RecursiveMessage,
     SearchRequest,
@@ -300,3 +301,15 @@ class TestEnumNames:
         assert batch["example_enum_values"].to_pylist() == [
             ["EXAMPLE_ENUM_2", "4321", "UNKNOWN_EXAMPLE_ENUM"]
         ]
+
+
+class TestProto2Maps:
+    """proto2 map entries have presence, but an absent key or value is not null."""
+
+    def test_missing_key_or_value_is_the_default(self):
+        pool = HandlerPool([proto2_pb2.DESCRIPTOR])
+        handler = pool.get_for_message(Proto2Maps.DESCRIPTOR)
+        # Two entries in int_to_string: `{key: 5}` and `{value: "a"}`.
+        payload = bytes([0x0A, 2, 0x08, 5, 0x0A, 3, 0x12, 1]) + b"a"
+        batch = handler.list_to_record_batch([payload])
+        assert batch["int_to_string"].to_pylist() == [[(5, ""), (0, "a")]]
