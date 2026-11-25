@@ -327,6 +327,20 @@ def test_repeated_time_of_day(pool):
     assert flattened.to_pylist() == [32400000000000, 63000000000000]
 
 
+def test_repeated_time_of_day_reads_int32_hours(pool):
+    # TimeOfDay{hours: 2**62 + 5}: hours is an int32, so it reads as 5, both
+    # in time_of_day (field 1) and in time_of_days (field 2).
+    time_of_day = bytes([0x08, 0x85] + [0x80] * 7 + [0x40])
+    payload = b"".join(
+        bytes([tag, len(time_of_day)]) + time_of_day for tag in (0x0A, 0x12)
+    )
+    handler = pool.get_for_message(simple_pb2.WithTimeOfDay.DESCRIPTOR)
+    batch = handler.list_to_record_batch([payload])
+    five_hours = 5 * 3600 * 10**9
+    assert batch["time_of_day"].cast(pa.int64()).to_pylist() == [five_hours]
+    assert batch["time_of_days"].flatten().cast(pa.int64()).to_pylist() == [five_hours]
+
+
 def test_repeated():
     messages = generate_messages(WithRepeated, count=10)
     run_round_trip(messages, WithRepeated)
