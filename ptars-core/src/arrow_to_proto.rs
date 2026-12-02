@@ -225,7 +225,14 @@ fn encode_date_fields(days: i32, buf: &mut Vec<u8>) {
         // Special case: year=0, month=0, day=0 — all default, empty message
         return;
     }
-    let date = NaiveDate::from_num_days_from_ce_opt(days + CE_OFFSET).unwrap();
+    // A day chrono can't place (beyond about ±262,000 years) has no calendar date
+    // either: encode the empty date, as the decoder turns such dates into the epoch.
+    let Some(date) = days
+        .checked_add(CE_OFFSET)
+        .and_then(NaiveDate::from_num_days_from_ce_opt)
+    else {
+        return;
+    };
     let year = date.year();
     let month = date.month() as i32;
     let day = date.day() as i32;

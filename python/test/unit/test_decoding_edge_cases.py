@@ -127,6 +127,12 @@ class TestPartialDates:
     ):
         assert self._date(simple_pool, **kwargs) == datetime.date(1970, 1, 1)
 
+    def test_days_without_a_calendar_date_encode_as_the_empty_date(self, simple_pool):
+        days = pa.array([100_000_000, 2**31 - 1, -(2**31)], pa.date32())
+        batch = pa.record_batch([days], ["date"])
+        messages = simple_pool.record_batch_to_messages(batch, WithDate.DESCRIPTOR)
+        assert messages == [WithDate(date=Date())] * 3
+
 
 class TestFixedWidthMapKeys:
     """Maps keyed by fixed32/fixed64/sfixed32/sfixed64 decode their entries."""
