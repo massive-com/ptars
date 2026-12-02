@@ -197,6 +197,9 @@ def test_arrow_to_proto(pool):
         ExampleMessage(int32_value=17, int64_value=117),
     ]
 
+    with pytest.raises(TypeError, match="Failed to convert record batch"):
+        handler.record_batch_to_array("not a record batch")
+
 
 def test_timestamp_missing(pool):
     handler = pool.get_for_message(simple_pb2.WithTimestamp.DESCRIPTOR)

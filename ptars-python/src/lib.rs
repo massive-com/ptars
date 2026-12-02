@@ -227,8 +227,9 @@ impl MessageHandler {
         record_batch: &Bound<PyAny>,
         py: Python<'_>,
     ) -> PyResult<Py<PyAny>> {
-        let arrow_record_batch: RecordBatch =
-            RecordBatch::from_pyarrow_bound(record_batch).unwrap();
+        let arrow_record_batch = RecordBatch::from_pyarrow_bound(record_batch).map_err(|e| {
+            pyo3::exceptions::PyTypeError::new_err(format!("Failed to convert record batch: {e}"))
+        })?;
         // `arrow_record_batch` outlives the closure, so no imported buffer is
         // released, and no release callback runs, while the GIL is down.
         let array = py.detach(|| {
