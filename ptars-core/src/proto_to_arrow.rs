@@ -702,7 +702,7 @@ impl RepeatedInner {
                     return skip_field(wire_type, buf);
                 }
                 let (data, total) = read_length_delimited(buf)?;
-                let vals = decode_wkt_submessage(data, 2)?;
+                let vals = decode_wkt_submessage(data, 2, [0; 4])?;
                 values_builder.append_value(convert_seconds_nanos_to_unit(
                     vals[0],
                     vals[1] as i32,
@@ -719,7 +719,7 @@ impl RepeatedInner {
                     return skip_field(wire_type, buf);
                 }
                 let (data, total) = read_length_delimited(buf)?;
-                let vals = decode_wkt_submessage(data, 2)?;
+                let vals = decode_wkt_submessage(data, 2, [0; 4])?;
                 values_builder.append_value(convert_seconds_nanos_to_unit(
                     vals[0],
                     vals[1] as i32,
@@ -732,7 +732,7 @@ impl RepeatedInner {
                     return skip_field(wire_type, buf);
                 }
                 let (data, total) = read_length_delimited(buf)?;
-                let vals = decode_wkt_submessage(data, 3)?;
+                let vals = decode_wkt_submessage(data, 3, [0; 4])?;
                 let (y, m, d) = (vals[0] as i32, vals[1] as i32, vals[2] as i32);
                 if y == 0 && m == 0 && d == 0 {
                     values_builder.append_value(0);
@@ -750,7 +750,7 @@ impl RepeatedInner {
                     return skip_field(wire_type, buf);
                 }
                 let (data, total) = read_length_delimited(buf)?;
-                let vals = decode_wkt_submessage(data, 4)?;
+                let vals = decode_wkt_submessage(data, 4, [0; 4])?;
                 // int32 fields, as in the singular path: cannot overflow i64.
                 let total_seconds = i64::from(vals[0] as i32) * 3600
                     + i64::from(vals[1] as i32) * 60
@@ -1066,10 +1066,14 @@ enum FieldDecoder {
 // Helpers for decoding wire values inline
 // ---------------------------------------------------------------------------
 
-/// Decode fields of a well-known submessage with up to 4 int fields.
-/// Returns (field1, field2, field3, field4) initialized to 0, scanning for field numbers 1..=max_field.
-fn decode_wkt_submessage(buf: &[u8], max_field: u32) -> Result<[i64; 4], prost::DecodeError> {
-    let mut vals = [0i64; 4];
+/// Decode fields of a well-known submessage with up to 4 int fields, numbered
+/// 1..=max_field. A field the submessage lacks keeps its value in `vals`, so
+/// an occurrence merges into the previous one, as protobuf does.
+fn decode_wkt_submessage(
+    buf: &[u8],
+    max_field: u32,
+    mut vals: [i64; 4],
+) -> Result<[i64; 4], prost::DecodeError> {
     let mut pos = 0;
     while pos < buf.len() {
         let (fnum, wt, n) = decode_tag(&buf[pos..])?;
@@ -1497,7 +1501,7 @@ impl FieldDecoder {
                     return skip_field(wire_type, buf);
                 }
                 let (data, total) = read_length_delimited(buf)?;
-                let vals = decode_wkt_submessage(data, 2)?;
+                let vals = decode_wkt_submessage(data, 2, [*seconds, (*nanos).into(), 0, 0])?;
                 *seconds = vals[0];
                 *nanos = vals[1] as i32;
                 flags.insert(FieldFlags::HAS_VALUE);
@@ -1508,7 +1512,7 @@ impl FieldDecoder {
                     return skip_field(wire_type, buf);
                 }
                 let (data, total) = read_length_delimited(buf)?;
-                let vals = decode_wkt_submessage(data, 2)?;
+                let vals = decode_wkt_submessage(data, 2, [*seconds, (*nanos).into(), 0, 0])?;
                 *seconds = vals[0];
                 *nanos = vals[1] as i32;
                 flags.insert(FieldFlags::HAS_VALUE);
@@ -1521,7 +1525,11 @@ impl FieldDecoder {
                     return skip_field(wire_type, buf);
                 }
                 let (data, total) = read_length_delimited(buf)?;
-                let vals = decode_wkt_submessage(data, 3)?;
+                let vals = decode_wkt_submessage(
+                    data,
+                    3,
+                    [(*year).into(), (*month).into(), (*day).into(), 0],
+                )?;
                 *year = vals[0] as i32;
                 *month = vals[1] as i32;
                 *day = vals[2] as i32;
@@ -1539,7 +1547,16 @@ impl FieldDecoder {
                     return skip_field(wire_type, buf);
                 }
                 let (data, total) = read_length_delimited(buf)?;
-                let vals = decode_wkt_submessage(data, 4)?;
+                let vals = decode_wkt_submessage(
+                    data,
+                    4,
+                    [
+                        (*hours).into(),
+                        (*minutes).into(),
+                        (*seconds_val).into(),
+                        (*nanos).into(),
+                    ],
+                )?;
                 *hours = vals[0] as i32;
                 *minutes = vals[1] as i32;
                 *seconds_val = vals[2] as i32;
