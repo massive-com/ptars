@@ -215,11 +215,13 @@ impl MessageHandler {
         Ok(record_batch.to_pyarrow(py)?.unbind())
     }
 
-    fn just_convert(&self, values: &Bound<'_, PyList>, _py: Python<'_>) {
+    fn just_convert(&self, values: &Bound<'_, PyList>, _py: Python<'_>) -> PyResult<()> {
         for value in values.iter() {
-            let bytes: &[u8] = value.extract().unwrap();
-            let _message = DynamicMessage::decode(self.message_descriptor.clone(), bytes).unwrap();
+            let bytes: &[u8] = value.extract()?;
+            DynamicMessage::decode(self.message_descriptor.clone(), bytes)
+                .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         }
+        Ok(())
     }
 
     fn record_batch_to_array(

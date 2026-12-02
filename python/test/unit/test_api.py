@@ -42,6 +42,15 @@ def test_registry_rejects_invalid_descriptors():
         ProtoRegistry([simple_pb2.DESCRIPTOR.serialized_pb])
 
 
+def test_just_convert_raises_on_bad_input():
+    handler = HandlerPool([DESCRIPTOR]).get_for_message(ExampleMessage.DESCRIPTOR)
+    handler.just_convert([ExampleMessage(int32_value=1).SerializeToString()])
+    with pytest.raises(ValueError):
+        handler.just_convert([b"\x0a\x05ab"])
+    with pytest.raises(TypeError):
+        handler.just_convert([1])
+
+
 def test_messages_to_record_batch():
     pool = HandlerPool([DESCRIPTOR])
     batch = pool.messages_to_record_batch(
