@@ -10,9 +10,14 @@ use arrow_array::builder::{
     StringBuilder,
 };
 use arrow_array::types::{
-    Date32Type, Float32Type, Float64Type, Int32Type, Int64Type, UInt32Type, UInt64Type,
+    Date32Type, DurationMicrosecondType, DurationMillisecondType, DurationNanosecondType,
+    DurationSecondType, Float32Type, Float64Type, Int32Type, Int64Type, Time32MillisecondType,
+    Time32SecondType, Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType,
+    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt32Type, UInt64Type,
 };
-use arrow_array::{Array, ArrowPrimitiveType, BinaryArray, MapArray, RecordBatch, StructArray};
+use arrow_array::{
+    Array, ArrowPrimitiveType, BinaryArray, MapArray, PrimitiveArray, RecordBatch, StructArray,
+};
 use arrow_schema::{DataType, Field, TimeUnit};
 use chrono::Datelike;
 
@@ -1253,64 +1258,55 @@ fn finish_timestamp(
     tz: &Option<Arc<str>>,
 ) -> Arc<dyn Array> {
     let values = builder.finish();
-    let dt = DataType::Timestamp(unit, tz.clone());
-    let data = ArrayData::builder(dt)
-        .len(values.len())
-        .add_buffer(values.values().inner().clone())
-        .null_bit_buffer(values.nulls().map(|n| n.buffer().clone()))
-        .build()
-        .unwrap();
-    arrow_array::make_array(data)
+    let tz = tz.clone();
+    match unit {
+        TimeUnit::Second => {
+            Arc::new(retype::<TimestampSecondType, _>(&values).with_timezone_opt(tz))
+        }
+        TimeUnit::Millisecond => {
+            Arc::new(retype::<TimestampMillisecondType, _>(&values).with_timezone_opt(tz))
+        }
+        TimeUnit::Microsecond => {
+            Arc::new(retype::<TimestampMicrosecondType, _>(&values).with_timezone_opt(tz))
+        }
+        TimeUnit::Nanosecond => {
+            Arc::new(retype::<TimestampNanosecondType, _>(&values).with_timezone_opt(tz))
+        }
+    }
 }
 
 fn finish_duration(builder: &mut PrimitiveBuilder<Int64Type>, unit: TimeUnit) -> Arc<dyn Array> {
     let values = builder.finish();
-    let dt = DataType::Duration(unit);
-    let data = ArrayData::builder(dt)
-        .len(values.len())
-        .add_buffer(values.values().inner().clone())
-        .null_bit_buffer(values.nulls().map(|n| n.buffer().clone()))
-        .build()
-        .unwrap();
-    arrow_array::make_array(data)
+    match unit {
+        TimeUnit::Second => Arc::new(retype::<DurationSecondType, _>(&values)),
+        TimeUnit::Millisecond => Arc::new(retype::<DurationMillisecondType, _>(&values)),
+        TimeUnit::Microsecond => Arc::new(retype::<DurationMicrosecondType, _>(&values)),
+        TimeUnit::Nanosecond => Arc::new(retype::<DurationNanosecondType, _>(&values)),
+    }
 }
 
 fn finish_time_of_day(builder: &mut PrimitiveBuilder<Int64Type>, unit: TimeUnit) -> Arc<dyn Array> {
     let values = builder.finish();
-    let dt = match unit {
-        TimeUnit::Second => DataType::Time32(TimeUnit::Second),
-        TimeUnit::Millisecond => DataType::Time32(TimeUnit::Millisecond),
-        TimeUnit::Microsecond => DataType::Time64(TimeUnit::Microsecond),
-        TimeUnit::Nanosecond => DataType::Time64(TimeUnit::Nanosecond),
-    };
-    if matches!(unit, TimeUnit::Second | TimeUnit::Millisecond) {
-        let i32_values: Vec<Option<i32>> = (0..values.len())
-            .map(|i| {
-                if values.is_null(i) {
-                    None
-                } else {
-                    let v = values.value(i);
-                    Some(i32::try_from(v).unwrap_or(if v > 0 { i32::MAX } else { i32::MIN }))
-                }
-            })
-            .collect();
-        let i32_array = arrow_array::Int32Array::from(i32_values);
-        let data = ArrayData::builder(dt)
-            .len(i32_array.len())
-            .add_buffer(i32_array.values().inner().clone())
-            .null_bit_buffer(i32_array.nulls().map(|n| n.buffer().clone()))
-            .build()
-            .unwrap();
-        arrow_array::make_array(data)
-    } else {
-        let data = ArrayData::builder(dt)
-            .len(values.len())
-            .add_buffer(values.values().inner().clone())
-            .null_bit_buffer(values.nulls().map(|n| n.buffer().clone()))
-            .build()
-            .unwrap();
-        arrow_array::make_array(data)
+    // Time32 holds i32: saturate values outside it.
+    let to_i32 = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+    match unit {
+        TimeUnit::Second => Arc::new(values.unary::<_, Time32SecondType>(to_i32)),
+        TimeUnit::Millisecond => Arc::new(values.unary::<_, Time32MillisecondType>(to_i32)),
+        TimeUnit::Microsecond => Arc::new(retype::<Time64MicrosecondType, _>(&values)),
+        TimeUnit::Nanosecond => Arc::new(retype::<Time64NanosecondType, _>(&values)),
     }
+}
+
+/// Retypes a finished array as `T`, sharing its buffers instead of building and
+/// validating a new `ArrayData`. Like `ArrayData::build`, it drops a null buffer
+/// that holds no nulls.
+fn retype<T, S>(array: &PrimitiveArray<S>) -> PrimitiveArray<T>
+where
+    S: ArrowPrimitiveType,
+    T: ArrowPrimitiveType<Native = S::Native>,
+{
+    let nulls = array.nulls().filter(|n| n.null_count() > 0).cloned();
+    PrimitiveArray::new(array.values().clone(), nulls)
 }
 
 // ---------------------------------------------------------------------------
