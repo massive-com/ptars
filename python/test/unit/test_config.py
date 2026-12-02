@@ -1299,6 +1299,25 @@ class TestEnumReprConfig:
         )
         assert messages_back == messages
 
+    def test_binary_name_not_utf8_encodes_as_unknown(self):
+        """Invalid UTF-8 can't name a declared value: it encodes as an unknown name."""
+        pool = HandlerPool([BENCH_DESCRIPTOR], config=PtarsConfig(enum_repr="binary"))
+        batch = pool.messages_to_record_batch(
+            [ExampleMessage()], ExampleMessage.DESCRIPTOR
+        )
+        for name, value in (
+            ("example_enum_value", b"\xff"),
+            ("example_enum_values", [b"\xff"]),
+            ("example_enum_int32_map", [(1, b"\xff")]),
+        ):
+            field = batch.schema.field(name)
+            column = pa.array([value], type=field.type)
+            batch = batch.set_column(batch.schema.get_field_index(name), field, column)
+        (message,) = pool.record_batch_to_messages(batch, ExampleMessage.DESCRIPTOR)
+        assert message == ExampleMessage(
+            example_enum_values=[0], example_enum_int32_map={1: 0}
+        )
+
     def test_enum_repr_invalid(self):
         with pytest.raises(ValueError, match="enum_repr must be one of"):
             PtarsConfig(enum_repr="invalid")
