@@ -1,9 +1,10 @@
 import pyarrow as pa
 import pytest
 from google.protobuf.descriptor import FileDescriptor
-from ptars._lib import MessageHandler  # ty:ignore[import-not-found]
+from ptars._lib import MessageHandler, ProtoRegistry  # ty:ignore[import-not-found]
 
 from ptars import HandlerPool, PtarsConfig, get_schema
+from ptars_protos import simple_pb2
 from ptars_protos.bench_pb2 import DESCRIPTOR, ExampleMessage
 
 
@@ -31,6 +32,14 @@ def test_with_wrong_types():
     assert isinstance(ExampleMessage.DESCRIPTOR.file, FileDescriptor)
     with pytest.raises(TypeError, match="Expecting Descriptor"):
         pool.get_for_message(ExampleMessage.DESCRIPTOR.file)  # ty: ignore[invalid-argument-type]
+
+
+def test_registry_rejects_invalid_descriptors():
+    with pytest.raises(ValueError, match="Invalid file descriptor"):
+        ProtoRegistry([b"\xff\xff"])
+    # Its dependencies were not added first.
+    with pytest.raises(ValueError, match="Invalid file descriptor"):
+        ProtoRegistry([simple_pb2.DESCRIPTOR.serialized_pb])
 
 
 def test_messages_to_record_batch():

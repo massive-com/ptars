@@ -302,17 +302,21 @@ struct ProtoRegistry {
 #[pymethods]
 impl ProtoRegistry {
     #[new]
-    fn new(file_descriptors_bytes: Vec<Vec<u8>>) -> Self {
+    fn new(file_descriptors_bytes: Vec<Vec<u8>>) -> PyResult<Self> {
+        let invalid = |e: &dyn std::fmt::Display| {
+            pyo3::exceptions::PyValueError::new_err(format!("Invalid file descriptor: {e}"))
+        };
         let mut pool = DescriptorPool::new();
         for file_descriptor_bytes in &file_descriptors_bytes {
             let cursor = Cursor::new(file_descriptor_bytes);
-            let proto = FileDescriptorProto::decode(cursor).unwrap();
-            pool.add_file_descriptor_proto(proto).unwrap();
+            let proto = FileDescriptorProto::decode(cursor).map_err(|e| invalid(&e))?;
+            pool.add_file_descriptor_proto(proto)
+                .map_err(|e| invalid(&e))?;
         }
 
-        ProtoRegistry {
+        Ok(ProtoRegistry {
             pool: Arc::new(pool),
-        }
+        })
     }
 
     fn get_names(&self) -> Vec<String> {
