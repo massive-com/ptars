@@ -16,7 +16,8 @@ use arrow_array::types::{
     TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt32Type, UInt64Type,
 };
 use arrow_array::{
-    Array, ArrowPrimitiveType, BinaryArray, MapArray, PrimitiveArray, RecordBatch, StructArray,
+    Array, ArrowPrimitiveType, BinaryArray, GenericBinaryArray, MapArray, OffsetSizeTrait,
+    PrimitiveArray, RecordBatch, StructArray,
 };
 use arrow_schema::{DataType, Field, TimeUnit};
 use chrono::Datelike;
@@ -2724,12 +2725,13 @@ fn build_map_decoder(
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Decode a BinaryArray of serialized protobuf messages directly into a RecordBatch.
+/// Decode a binary array (`Binary` or `LargeBinary`) of serialized protobuf
+/// messages directly into a RecordBatch.
 ///
 /// Parses protobuf wire format directly into Arrow builders — no intermediate
 /// message objects are created.
-pub fn binary_array_to_record_batch_direct(
-    array: &BinaryArray,
+pub fn binary_array_to_record_batch_direct<O: OffsetSizeTrait>(
+    array: &GenericBinaryArray<O>,
     descriptor: &MessageDescriptor,
     config: &PtarsConfig,
 ) -> Result<RecordBatch, prost::DecodeError> {
@@ -2738,8 +2740,8 @@ pub fn binary_array_to_record_batch_direct(
 
 /// Like [`binary_array_to_record_batch_direct`], with the descriptor and config
 /// read once into `plan`, for decoding many arrays of one message type.
-pub fn binary_array_to_record_batch_with_plan(
-    array: &BinaryArray,
+pub fn binary_array_to_record_batch_with_plan<O: OffsetSizeTrait>(
+    array: &GenericBinaryArray<O>,
     plan: &MessagePlan,
 ) -> Result<RecordBatch, prost::DecodeError> {
     let mut decoder = plan.build_decoder(array.len());

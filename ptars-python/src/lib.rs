@@ -1,6 +1,7 @@
+use arrow::datatypes::DataType;
 use arrow::pyarrow::{FromPyArrow, ToPyArrow};
 use arrow::record_batch::RecordBatch;
-use arrow_array::{BinaryArray, Float32Array, Int32Array};
+use arrow_array::{BinaryArray, Float32Array, Int32Array, LargeBinaryArray};
 use prost::Message;
 use prost_reflect::prost_types::FileDescriptorProto;
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
@@ -244,12 +245,24 @@ impl MessageHandler {
         let array_data = arrow::array::ArrayData::from_pyarrow_bound(array).map_err(|e| {
             pyo3::exceptions::PyTypeError::new_err(format!("Failed to convert array: {}", e))
         })?;
-        let arrow_array = BinaryArray::from(array_data);
-        // `arrow_array` outlives the closure, so its release callback cannot run
+        // The arrays outlive the closures, so their release callbacks cannot run
         // while the GIL is down.
-        let record_batch = py
-            .detach(|| ptars_core::binary_array_to_record_batch_with_plan(&arrow_array, &self.plan))
-            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        let record_batch = match array_data.data_type() {
+            DataType::Binary => {
+                let array = BinaryArray::from(array_data);
+                py.detach(|| ptars_core::binary_array_to_record_batch_with_plan(&array, &self.plan))
+            }
+            DataType::LargeBinary => {
+                let array = LargeBinaryArray::from(array_data);
+                py.detach(|| ptars_core::binary_array_to_record_batch_with_plan(&array, &self.plan))
+            }
+            other => {
+                return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                    "Expected a binary or large_binary array, got {other}"
+                )))
+            }
+        }
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         Ok(record_batch.to_pyarrow(py)?.unbind())
     }
 
