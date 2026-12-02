@@ -383,11 +383,12 @@ enum ListOffsets {
 }
 
 impl ListOffsets {
-    fn new(use_large: bool) -> Self {
+    /// Room for `rows` lists; the values they hold still grow as needed.
+    fn with_capacity(use_large: bool, rows: usize) -> Self {
         if use_large {
-            Self::Large(vec![0])
+            Self::Large(row_offsets(rows))
         } else {
-            Self::Regular(vec![0])
+            Self::Regular(row_offsets(rows))
         }
     }
     fn push(&mut self, value: usize) {
@@ -421,6 +422,13 @@ impl ListOffsets {
             }
         }
     }
+}
+
+/// Offsets for `rows` lists or maps: the leading 0, with room for one end offset per row.
+fn row_offsets<T: Default>(rows: usize) -> Vec<T> {
+    let mut offsets = Vec::with_capacity(rows + 1);
+    offsets.push(T::default());
+    offsets
 }
 
 // ---------------------------------------------------------------------------
@@ -879,17 +887,17 @@ impl RepeatedInner {
                 values_builder,
                 unit,
                 tz,
-            } => finish_timestamp(values_builder, *unit, tz),
+            } => finish_timestamp(values_builder, *unit, tz, 0),
             Self::Duration {
                 values_builder,
                 unit,
-            } => finish_duration(values_builder, *unit),
+            } => finish_duration(values_builder, *unit, 0),
             Self::Date { values_builder, .. } => Arc::new(values_builder.finish()),
             Self::TimeOfDay {
                 values_builder,
                 unit,
                 ..
-            } => finish_time_of_day(values_builder, *unit),
+            } => finish_time_of_day(values_builder, *unit, 0),
         }
     }
 }
@@ -1245,19 +1253,38 @@ fn finish_primitive<T: ArrowPrimitiveType>(
     builder: &mut PrimitiveBuilder<T>,
     capacity: usize,
 ) -> Arc<dyn Array> {
+    Arc::new(take_primitive(builder, capacity))
+}
+
+/// The builder's rows as an array, leaving the builder sized for `capacity`
+/// rows (0: empty).
+fn take_primitive<T: ArrowPrimitiveType>(
+    builder: &mut PrimitiveBuilder<T>,
+    capacity: usize,
+) -> PrimitiveArray<T> {
     let array = builder.finish();
     if capacity > 0 {
         *builder = PrimitiveBuilder::with_capacity(capacity);
     }
-    Arc::new(array)
+    array
+}
+
+/// As [`take_primitive`], for booleans.
+fn take_bool(builder: &mut BooleanBuilder, capacity: usize) -> arrow_array::BooleanArray {
+    let array = builder.finish();
+    if capacity > 0 {
+        *builder = BooleanBuilder::with_capacity(capacity);
+    }
+    array
 }
 
 fn finish_timestamp(
     builder: &mut PrimitiveBuilder<Int64Type>,
     unit: TimeUnit,
     tz: &Option<Arc<str>>,
+    capacity: usize,
 ) -> Arc<dyn Array> {
-    let values = builder.finish();
+    let values = take_primitive(builder, capacity);
     let tz = tz.clone();
     match unit {
         TimeUnit::Second => {
@@ -1275,8 +1302,12 @@ fn finish_timestamp(
     }
 }
 
-fn finish_duration(builder: &mut PrimitiveBuilder<Int64Type>, unit: TimeUnit) -> Arc<dyn Array> {
-    let values = builder.finish();
+fn finish_duration(
+    builder: &mut PrimitiveBuilder<Int64Type>,
+    unit: TimeUnit,
+    capacity: usize,
+) -> Arc<dyn Array> {
+    let values = take_primitive(builder, capacity);
     match unit {
         TimeUnit::Second => Arc::new(retype::<DurationSecondType, _>(&values)),
         TimeUnit::Millisecond => Arc::new(retype::<DurationMillisecondType, _>(&values)),
@@ -1285,8 +1316,12 @@ fn finish_duration(builder: &mut PrimitiveBuilder<Int64Type>, unit: TimeUnit) ->
     }
 }
 
-fn finish_time_of_day(builder: &mut PrimitiveBuilder<Int64Type>, unit: TimeUnit) -> Arc<dyn Array> {
-    let values = builder.finish();
+fn finish_time_of_day(
+    builder: &mut PrimitiveBuilder<Int64Type>,
+    unit: TimeUnit,
+    capacity: usize,
+) -> Arc<dyn Array> {
+    let values = take_primitive(builder, capacity);
     // Time32 holds i32: saturate values outside it.
     let to_i32 = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
     match unit {
@@ -1888,37 +1923,34 @@ impl FieldDecoder {
             Self::Fixed64 { builder, .. } => finish_primitive(builder, capacity),
             Self::Float { builder, .. } => finish_primitive(builder, capacity),
             Self::Double { builder, .. } => finish_primitive(builder, capacity),
-            Self::Bool { builder, .. } => {
-                let array = builder.finish();
-                if capacity > 0 {
-                    *builder = BooleanBuilder::with_capacity(capacity);
-                }
-                Arc::new(array)
-            }
+            Self::Bool { builder, .. } => Arc::new(take_bool(builder, capacity)),
             Self::String { builder, .. } => builder.finish(capacity),
             Self::EnumString { builder, .. } => builder.finish(capacity),
             Self::Bytes { builder, .. } => builder.finish(capacity),
             Self::EnumBinary { builder, .. } => builder.finish(capacity),
             Self::Timestamp {
                 builder, unit, tz, ..
-            } => finish_timestamp(builder, *unit, tz),
-            Self::Duration { builder, unit, .. } => finish_duration(builder, *unit),
-            Self::Date { builder, .. } => finish_primitive(builder, 0),
-            Self::TimeOfDay { builder, unit, .. } => finish_time_of_day(builder, *unit),
-            Self::WrapperDouble { builder, .. } => finish_primitive(builder, 0),
-            Self::WrapperFloat { builder, .. } => finish_primitive(builder, 0),
-            Self::WrapperInt64 { builder, .. } => finish_primitive(builder, 0),
-            Self::WrapperUInt64 { builder, .. } => finish_primitive(builder, 0),
-            Self::WrapperInt32 { builder, .. } => finish_primitive(builder, 0),
-            Self::WrapperUInt32 { builder, .. } => finish_primitive(builder, 0),
-            Self::WrapperBool { builder, .. } => Arc::new(builder.finish()),
-            Self::WrapperString { builder, .. } => builder.finish(0),
-            Self::WrapperBytes { builder, .. } => builder.finish(0),
+            } => finish_timestamp(builder, *unit, tz, capacity),
+            Self::Duration { builder, unit, .. } => finish_duration(builder, *unit, capacity),
+            Self::Date { builder, .. } => finish_primitive(builder, capacity),
+            Self::TimeOfDay { builder, unit, .. } => finish_time_of_day(builder, *unit, capacity),
+            Self::WrapperDouble { builder, .. } => finish_primitive(builder, capacity),
+            Self::WrapperFloat { builder, .. } => finish_primitive(builder, capacity),
+            Self::WrapperInt64 { builder, .. } => finish_primitive(builder, capacity),
+            Self::WrapperUInt64 { builder, .. } => finish_primitive(builder, capacity),
+            Self::WrapperInt32 { builder, .. } => finish_primitive(builder, capacity),
+            Self::WrapperUInt32 { builder, .. } => finish_primitive(builder, capacity),
+            Self::WrapperBool { builder, .. } => Arc::new(take_bool(builder, capacity)),
+            Self::WrapperString { builder, .. } => builder.finish(capacity),
+            Self::WrapperBytes { builder, .. } => builder.finish(capacity),
             Self::Message {
                 sub_decoder,
                 is_valid,
                 ..
-            } => Arc::new(sub_decoder.build_struct_array(Some(is_valid.finish()), capacity > 0)),
+            } => {
+                let validity = take_bool(is_valid, capacity);
+                Arc::new(sub_decoder.build_struct_array(Some(validity), capacity > 0))
+            }
             Self::Repeated {
                 inner,
                 offsets,
@@ -1927,7 +1959,7 @@ impl FieldDecoder {
             } => {
                 let vals = inner.finish();
                 let large = matches!(offsets, ListOffsets::Large(_));
-                std::mem::replace(offsets, ListOffsets::new(large)).finish(
+                std::mem::replace(offsets, ListOffsets::with_capacity(large, capacity)).finish(
                     vals,
                     list_name,
                     *list_nullable,
@@ -1946,18 +1978,21 @@ impl FieldDecoder {
                 offsets,
                 map_value_name,
                 *map_value_nullable,
+                capacity,
             ),
         }
     }
 
     /// The map column for [`Self::finish`]. Its own function, like
     /// [`Self::decode_map_entry`], since it finishes the key and the value.
+    /// Leaves the offsets sized for `capacity` rows.
     fn finish_map(
         key_decoder: &mut FieldDecoder,
         value_decoder: &mut FieldDecoder,
         offsets: &mut Vec<i32>,
         map_value_name: &str,
         map_value_nullable: bool,
+        capacity: usize,
     ) -> Arc<dyn Array> {
         let key_array = key_decoder.finish(0);
         let value_array = value_decoder.finish(0);
@@ -1976,7 +2011,7 @@ impl FieldDecoder {
             false,
         );
         let len = offsets.len() - 1;
-        let offsets_buf = Buffer::from_vec(std::mem::replace(offsets, vec![0]));
+        let offsets_buf = Buffer::from_vec(std::mem::replace(offsets, row_offsets(capacity)));
         let map_data = ArrayData::builder(map_dt)
             .len(len)
             .add_buffer(offsets_buf)
@@ -2142,8 +2177,9 @@ impl MessageDecoder {
         Self::with_capacity(descriptor, config, 0)
     }
 
-    /// Like [`MessageDecoder::new`], with the builders of singular scalar
-    /// fields sized for `capacity` rows.
+    /// Like [`MessageDecoder::new`], with the builders of singular fields
+    /// sized for `capacity` rows: scalars, well-known types and wrappers, and
+    /// the validity of nested messages.
     ///
     /// To build many decoders for one message type, build them from a
     /// [`MessagePlan`], which reads the descriptor once.
@@ -2312,9 +2348,17 @@ fn build_field_decoder(
 ) -> (FieldDecoder, FieldFlags) {
     match &plan.shape {
         FieldShape::Map { key, value } => {
-            return (build_map_decoder(key, value, config), FieldFlags::BUFFERED);
+            return (
+                build_map_decoder(key, value, config, capacity),
+                FieldFlags::BUFFERED,
+            );
         }
-        FieldShape::List => return (build_repeated_decoder(plan, config), FieldFlags::BUFFERED),
+        FieldShape::List => {
+            return (
+                build_repeated_decoder(plan, config, capacity),
+                FieldFlags::BUFFERED,
+            )
+        }
         FieldShape::Singular => {}
     }
 
@@ -2381,13 +2425,14 @@ fn build_field_decoder(
                 enum_names: plan.enum_names(),
             }),
         },
-        Kind::Message(_) => build_message_field_decoder(plan.message(), config),
+        Kind::Message(_) => build_message_field_decoder(plan.message(), config, capacity),
     }
 }
 
 fn build_message_field_decoder(
     message: &NestedMessage,
     config: &PtarsConfig,
+    capacity: usize,
 ) -> (FieldDecoder, FieldFlags) {
     let direct = |decoder| (decoder, FieldFlags::empty());
     let buffered = |decoder| (decoder, FieldFlags::BUFFERED);
@@ -2395,13 +2440,13 @@ fn build_message_field_decoder(
         NestedMessage::WellKnown(well_known) => *well_known,
         NestedMessage::Planned(plan) => {
             return buffered(FieldDecoder::Message {
-                sub_decoder: Box::new(plan.build_decoder(0)),
-                is_valid: BooleanBuilder::new(),
+                sub_decoder: Box::new(plan.build_decoder(capacity)),
+                is_valid: BooleanBuilder::with_capacity(capacity),
             })
         }
         NestedMessage::Raw => {
             return direct(FieldDecoder::Bytes {
-                builder: ByteColumn::with_capacity(config.use_large_binary, 0),
+                builder: ByteColumn::with_capacity(config.use_large_binary, capacity),
             })
         }
     };
@@ -2409,65 +2454,65 @@ fn build_message_field_decoder(
         WellKnown::Timestamp => buffered(FieldDecoder::Timestamp {
             seconds: 0,
             nanos: 0,
-            builder: PrimitiveBuilder::new(),
+            builder: PrimitiveBuilder::with_capacity(capacity),
             unit: config.timestamp_unit.into(),
             tz: config.timestamp_tz.clone(),
         }),
         WellKnown::Duration => buffered(FieldDecoder::Duration {
             seconds: 0,
             nanos: 0,
-            builder: PrimitiveBuilder::new(),
+            builder: PrimitiveBuilder::with_capacity(capacity),
             unit: config.duration_unit.into(),
         }),
         WellKnown::Date => buffered(FieldDecoder::Date {
             year: 0,
             month: 0,
             day: 0,
-            builder: PrimitiveBuilder::new(),
+            builder: PrimitiveBuilder::with_capacity(capacity),
         }),
         WellKnown::TimeOfDay => buffered(FieldDecoder::TimeOfDay {
             hours: 0,
             minutes: 0,
             seconds_val: 0,
             nanos: 0,
-            builder: PrimitiveBuilder::new(),
+            builder: PrimitiveBuilder::with_capacity(capacity),
             unit: config.time_unit.into(),
         }),
         WellKnown::DoubleValue => direct(FieldDecoder::WrapperDouble {
-            builder: PrimitiveBuilder::new(),
+            builder: PrimitiveBuilder::with_capacity(capacity),
         }),
         WellKnown::FloatValue => direct(FieldDecoder::WrapperFloat {
-            builder: PrimitiveBuilder::new(),
+            builder: PrimitiveBuilder::with_capacity(capacity),
         }),
         WellKnown::Int64Value => direct(FieldDecoder::WrapperInt64 {
-            builder: PrimitiveBuilder::new(),
+            builder: PrimitiveBuilder::with_capacity(capacity),
         }),
         WellKnown::UInt64Value => direct(FieldDecoder::WrapperUInt64 {
-            builder: PrimitiveBuilder::new(),
+            builder: PrimitiveBuilder::with_capacity(capacity),
         }),
         WellKnown::Int32Value => direct(FieldDecoder::WrapperInt32 {
-            builder: PrimitiveBuilder::new(),
+            builder: PrimitiveBuilder::with_capacity(capacity),
         }),
         WellKnown::UInt32Value => direct(FieldDecoder::WrapperUInt32 {
-            builder: PrimitiveBuilder::new(),
+            builder: PrimitiveBuilder::with_capacity(capacity),
         }),
         WellKnown::BoolValue => buffered(FieldDecoder::WrapperBool {
             value: false,
-            builder: BooleanBuilder::new(),
+            builder: BooleanBuilder::with_capacity(capacity),
         }),
         WellKnown::StringValue => direct(FieldDecoder::WrapperString {
-            builder: StringColumn::with_capacity(config.use_large_string, 0),
+            builder: StringColumn::with_capacity(config.use_large_string, capacity),
         }),
         WellKnown::BytesValue => direct(FieldDecoder::WrapperBytes {
-            builder: ByteColumn::with_capacity(config.use_large_binary, 0),
+            builder: ByteColumn::with_capacity(config.use_large_binary, capacity),
         }),
     }
 }
 
-fn build_repeated_decoder(plan: &FieldPlan, config: &PtarsConfig) -> FieldDecoder {
+fn build_repeated_decoder(plan: &FieldPlan, config: &PtarsConfig, capacity: usize) -> FieldDecoder {
     let ln = config.list_value_name.clone();
     let lnb = config.list_value_nullable;
-    let offsets = || ListOffsets::new(config.use_large_list);
+    let offsets = || ListOffsets::with_capacity(config.use_large_list, capacity);
 
     let inner = match &plan.kind {
         Kind::Int32 => RepeatedInner::Int32 {
@@ -2615,7 +2660,13 @@ fn well_known_repeated_inner(well_known: WellKnown, config: &PtarsConfig) -> Rep
 }
 
 /// `key`, `value`: the plans of the map entry's fields.
-fn build_map_decoder(key: &FieldPlan, value: &FieldPlan, config: &PtarsConfig) -> FieldDecoder {
+/// `capacity`: the rows to size the map offsets for.
+fn build_map_decoder(
+    key: &FieldPlan,
+    value: &FieldPlan,
+    config: &PtarsConfig,
+    capacity: usize,
+) -> FieldDecoder {
     // One row per entry; the number of entries is unknown.
     let (key_decoder, key_flags) = build_field_decoder(key, config, 0);
     let (value_decoder, value_flags) = build_field_decoder(value, config, 0);
@@ -2625,7 +2676,7 @@ fn build_map_decoder(key: &FieldPlan, value: &FieldPlan, config: &PtarsConfig) -
         value_flags,
         key_decoder: Box::new(key_decoder),
         value_decoder: Box::new(value_decoder),
-        offsets: vec![0],
+        offsets: row_offsets(capacity),
         row_entries: 0,
         map_value_name: config.map_value_name.clone(),
         map_value_nullable: config.map_value_nullable,
