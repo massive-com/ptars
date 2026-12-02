@@ -208,6 +208,21 @@ class TestUnknownGroups:
             self._decode(simple_pool, payload)
 
 
+class TestUtf8Strings:
+    """Strings are validated as UTF-8, whether or not they are ASCII."""
+
+    def test_non_ascii_strings_decode(self, simple_pool):
+        messages = [SearchRequest(query="café 日本")]
+        batch = simple_pool.messages_to_record_batch(messages, SearchRequest.DESCRIPTOR)
+        assert batch["query"].to_pylist() == ["café 日本"]
+
+    def test_invalid_utf8_is_rejected(self, simple_pool):
+        handler = simple_pool.get_for_message(SearchRequest.DESCRIPTOR)
+        # query = "a" followed by the first byte of a two-byte sequence.
+        with pytest.raises(ValueError, match="invalid UTF-8"):
+            handler.list_to_record_batch([_tag(1, 2) + bytes([2, ord("a"), 0xC3])])
+
+
 class TestRecursiveMessages:
     """A message type that contains itself decodes as raw protobuf bytes."""
 
