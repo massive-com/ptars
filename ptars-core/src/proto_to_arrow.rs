@@ -2733,8 +2733,17 @@ pub fn binary_array_to_record_batch_direct(
     descriptor: &MessageDescriptor,
     config: &PtarsConfig,
 ) -> Result<RecordBatch, prost::DecodeError> {
-    let mut decoder = MessageDecoder::with_capacity(descriptor, config, array.len());
-    let policy = config.confluent_wire_policy;
+    binary_array_to_record_batch_with_plan(array, &MessagePlan::new(descriptor, config))
+}
+
+/// Like [`binary_array_to_record_batch_direct`], with the descriptor and config
+/// read once into `plan`, for decoding many arrays of one message type.
+pub fn binary_array_to_record_batch_with_plan(
+    array: &BinaryArray,
+    plan: &MessagePlan,
+) -> Result<RecordBatch, prost::DecodeError> {
+    let mut decoder = plan.build_decoder(array.len());
+    let policy = plan.parts.config.confluent_wire_policy;
     for i in 0..array.len() {
         if array.is_null(i) {
             decoder.decode_null_row();

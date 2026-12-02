@@ -174,23 +174,20 @@ impl From<ReadError> for pyo3::PyErr {
 #[pyclass]
 struct MessageHandler {
     message_descriptor: MessageDescriptor,
-    config: ptars_core::PtarsConfig,
+    /// Read once, so each decode skips walking the descriptor.
+    plan: ptars_core::MessagePlan,
 }
 
 #[pymethods]
 impl MessageHandler {
     /// The Arrow schema of the record batches produced by this handler.
     fn schema(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        // Building the decoder walks the whole descriptor and touches no Python
-        // objects, so it runs with the GIL released.
+        // Building and finishing a decoder touches no Python objects, so it
+        // runs with the GIL released.
         let batch = py
             .detach(|| {
                 let empty = BinaryArray::from(Vec::<Option<&[u8]>>::new());
-                ptars_core::binary_array_to_record_batch_direct(
-                    &empty,
-                    &self.message_descriptor,
-                    &self.config,
-                )
+                ptars_core::binary_array_to_record_batch_with_plan(&empty, &self.plan)
             })
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         Ok(batch.schema().to_pyarrow(py)?.unbind())
@@ -211,11 +208,7 @@ impl MessageHandler {
         let binary_array = builder.finish();
         let record_batch = py
             .detach(|| {
-                ptars_core::binary_array_to_record_batch_direct(
-                    &binary_array,
-                    &self.message_descriptor,
-                    &self.config,
-                )
+                ptars_core::binary_array_to_record_batch_with_plan(&binary_array, &self.plan)
             })
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         Ok(record_batch.to_pyarrow(py)?.unbind())
@@ -255,13 +248,7 @@ impl MessageHandler {
         // `arrow_array` outlives the closure, so its release callback cannot run
         // while the GIL is down.
         let record_batch = py
-            .detach(|| {
-                ptars_core::binary_array_to_record_batch_direct(
-                    &arrow_array,
-                    &self.message_descriptor,
-                    &self.config,
-                )
-            })
+            .detach(|| ptars_core::binary_array_to_record_batch_with_plan(&arrow_array, &self.plan))
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         Ok(record_batch.to_pyarrow(py)?.unbind())
     }
@@ -284,12 +271,8 @@ impl MessageHandler {
                 builder.append_value(bytes);
             }
             let binary_array = builder.finish();
-            ptars_core::binary_array_to_record_batch_direct(
-                &binary_array,
-                &self.message_descriptor,
-                &self.config,
-            )
-            .map_err(ReadError::Decode)
+            ptars_core::binary_array_to_record_batch_with_plan(&binary_array, &self.plan)
+                .map_err(ReadError::Decode)
         })?;
         Ok(record_batch.to_pyarrow(py)?.unbind())
     }
@@ -330,6 +313,7 @@ impl ProtoRegistry {
         &mut self,
         message_name: String,
         config: Option<&Bound<'_, PyAny>>,
+        py: Python<'_>,
     ) -> PyResult<MessageHandler> {
         let message_descriptor = self
             .pool
@@ -346,9 +330,11 @@ impl ProtoRegistry {
             None => ptars_core::PtarsConfig::default(),
         };
 
+        // Planning walks the descriptor and touches no Python objects.
+        let plan = py.detach(|| ptars_core::MessagePlan::new(&message_descriptor, &config));
         Ok(MessageHandler {
             message_descriptor,
-            config,
+            plan,
         })
     }
 }
