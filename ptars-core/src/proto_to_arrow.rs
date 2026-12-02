@@ -2771,7 +2771,13 @@ pub fn messages_to_record_batch(
 /// Convert DynamicMessage instances to a RecordBatch using the specified configuration.
 ///
 /// Each message is serialized to protobuf wire format, then decoded directly
-/// into Arrow arrays.
+/// into Arrow arrays. The bytes carry no Confluent prefix, so
+/// `config.confluent_wire_policy` doesn't apply.
+///
+/// # Panics
+///
+/// With `config.strict_wire_types`, if a message isn't of type `message_descriptor`
+/// and has a field of the wrong wire type.
 pub fn messages_to_record_batch_with_config(
     messages: &[prost_reflect::DynamicMessage],
     message_descriptor: &MessageDescriptor,
@@ -2785,7 +2791,11 @@ pub fn messages_to_record_batch_with_config(
         bin_builder.append_value(msg.encode_to_vec());
     }
     let binary_array = bin_builder.finish();
-    binary_array_to_record_batch_direct(&binary_array, message_descriptor, config)
+    let config = PtarsConfig {
+        confluent_wire_policy: ConfluentWirePolicy::Raw,
+        ..config.clone()
+    };
+    binary_array_to_record_batch_direct(&binary_array, message_descriptor, &config)
         .expect("failed to decode messages")
 }
 

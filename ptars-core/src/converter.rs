@@ -157,6 +157,25 @@ mod tests {
         (pool, message_descriptor)
     }
 
+    /// Messages encoded in process carry no Confluent prefix, whatever the config says.
+    #[test]
+    fn test_messages_ignore_confluent_policy() {
+        use crate::config::ConfluentWirePolicy;
+        let (_pool, message_descriptor) = create_repeated_message_descriptor("values", Type::Int32);
+        let mut message = DynamicMessage::new(message_descriptor.clone());
+        message.set_field_by_name("values", Value::List(vec![Value::I32(1)]));
+        let expected = messages_to_record_batch(&[message.clone()], &message_descriptor);
+        for policy in [ConfluentWirePolicy::Standard, ConfluentWirePolicy::Protobuf] {
+            let config = PtarsConfig::default().with_confluent_wire_policy(policy);
+            let batch = messages_to_record_batch_with_config(
+                &[message.clone()],
+                &message_descriptor,
+                &config,
+            );
+            assert_eq!(batch, expected);
+        }
+    }
+
     #[test]
     fn test_list_value_name_config() {
         use arrow_schema::DataType;
