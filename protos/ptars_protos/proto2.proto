@@ -1,0 +1,8 @@
+syntax = "proto2";
+
+package proto2_messages;
+
+// proto2 map entries have presence: an entry may omit its key or value.
+message Proto2Maps {
+  map<int32, string> int_to_string = 1;
+}

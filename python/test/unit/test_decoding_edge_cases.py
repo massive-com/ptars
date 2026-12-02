@@ -13,8 +13,9 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from google.type.date_pb2 import Date
 
 from ptars import HandlerPool, PtarsConfig
-from ptars_protos import bench_pb2, simple_pb2
+from ptars_protos import bench_pb2, proto2_pb2, simple_pb2
 from ptars_protos.bench_pb2 import ExampleEnum, ExampleMessage
+from ptars_protos.proto2_pb2 import Proto2Maps
 from ptars_protos.simple_pb2 import (
     RecursiveMessage,
     SearchRequest,
@@ -166,6 +167,34 @@ class TestFixedWidthMapKeys:
         ] == [[(1, "a")], [], [(2, "b"), (3, "c")]]
 
 
+class TestWrapperMerging:
+    """A wrapper repeated without its value keeps the earlier one, as in protobuf."""
+
+    VALUES = {
+        "double": 1.5,
+        "float": 1.5,
+        "int32": 5,
+        "int64": 5,
+        "uint32": 5,
+        "uint64": 5,
+        "bool": True,
+        "string": "a",
+        "bytes": b"a",
+    }
+
+    def test_wrappers_keep_their_value_when_repeated_empty(self):
+        full, empty = ExampleMessage(), ExampleMessage()
+        for kind, value in self.VALUES.items():
+            getattr(full, f"wrapped_{kind}_value").value = value
+            getattr(empty, f"wrapped_{kind}_value").SetInParent()
+        pool = HandlerPool([bench_pb2.DESCRIPTOR])
+        handler = pool.get_for_message(ExampleMessage.DESCRIPTOR)
+        payload = full.SerializeToString() + empty.SerializeToString()
+        row = handler.list_to_record_batch([payload]).to_pylist()[0]
+        values = {kind: row[f"wrapped_{kind}_value"] for kind in self.VALUES}
+        assert values == self.VALUES
+
+
 def _tag(field_number: int, wire_type: int) -> bytes:
     return bytes([(field_number << 3) | wire_type])
 
@@ -300,3 +329,26 @@ class TestEnumNames:
         assert batch["example_enum_values"].to_pylist() == [
             ["EXAMPLE_ENUM_2", "4321", "UNKNOWN_EXAMPLE_ENUM"]
         ]
+
+
+class TestProto2Maps:
+    """proto2 map entries have presence, but an absent key or value is not null."""
+
+    def test_missing_key_or_value_is_the_default(self):
+        pool = HandlerPool([proto2_pb2.DESCRIPTOR])
+        handler = pool.get_for_message(Proto2Maps.DESCRIPTOR)
+        # Two entries in int_to_string: `{key: 5}` and `{value: "a"}`.
+        payload = bytes([0x0A, 2, 0x08, 5, 0x0A, 3, 0x12, 1]) + b"a"
+        batch = handler.list_to_record_batch([payload])
+        assert batch["int_to_string"].to_pylist() == [[(5, ""), (0, "a")]]
+
+    def test_repeated_keys_keep_every_entry(self):
+        # In wire order: protobuf parsers keep only the last, but Arrow maps
+        # allow repeated keys.
+        pool = HandlerPool([proto2_pb2.DESCRIPTOR])
+        handler = pool.get_for_message(Proto2Maps.DESCRIPTOR)
+        payload = b"".join(
+            Proto2Maps(int_to_string={5: value}).SerializeToString() for value in "ab"
+        )
+        batch = handler.list_to_record_batch([payload])
+        assert batch["int_to_string"].to_pylist() == [[(5, "a"), (5, "b")]]
