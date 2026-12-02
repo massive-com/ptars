@@ -3,7 +3,10 @@ use crate::ffi::{export_array, export_schema, import_array, import_schema_ref};
 use crate::ffi::{ArrowArray, ArrowSchema};
 use arrow::ffi::{from_ffi, to_ffi, FFI_ArrowSchema};
 use arrow_array::builder::BinaryBuilder;
-use arrow_array::{Array, BinaryArray, RecordBatch, StructArray};
+use arrow_array::cast::AsArray;
+use arrow_array::{
+    Array, BinaryArray, GenericBinaryArray, OffsetSizeTrait, RecordBatch, StructArray,
+};
 use arrow_schema::DataType;
 use prost::Message;
 use prost_reflect::{DescriptorPool, MessageDescriptor};
@@ -93,19 +96,14 @@ impl Handler {
         let data = unsafe { from_ffi(import_array(array), import_schema_ref(schema)) }
             .map_err(|e| PtarsError::Arrow(e.to_string()))?;
         let array = arrow_array::make_array(data);
-        let binary: BinaryArray = match array.data_type() {
-            DataType::Binary => array
-                .as_any()
-                .downcast_ref::<BinaryArray>()
-                .expect("Binary array")
-                .clone(),
-            DataType::LargeBinary | DataType::BinaryView => {
-                let cast = arrow::compute::cast(&array, &DataType::Binary)
+        let batch = match array.data_type() {
+            DataType::Binary => self.decode_binary_array(array.as_binary::<i32>()),
+            DataType::LargeBinary => self.decode_binary_array(array.as_binary::<i64>()),
+            DataType::BinaryView => {
+                // Large, so a view over more than 2 GiB of messages still fits.
+                let cast = arrow::compute::cast(&array, &DataType::LargeBinary)
                     .map_err(|e| PtarsError::Arrow(e.to_string()))?;
-                cast.as_any()
-                    .downcast_ref::<BinaryArray>()
-                    .expect("Binary array")
-                    .clone()
+                self.decode_binary_array(cast.as_binary::<i64>())
             }
             other => {
                 return Err(PtarsError::Decode(format!(
@@ -113,8 +111,7 @@ impl Handler {
                 other
             )))
             }
-        };
-        let batch = self.decode_binary_array(&binary)?;
+        }?;
         export_record_batch(batch)
     }
 
@@ -169,7 +166,10 @@ impl Handler {
         Ok((export_array(out_array), export_schema(out_schema)))
     }
 
-    fn decode_binary_array(&self, binary: &BinaryArray) -> Result<RecordBatch, PtarsError> {
+    fn decode_binary_array<O: OffsetSizeTrait>(
+        &self,
+        binary: &GenericBinaryArray<O>,
+    ) -> Result<RecordBatch, PtarsError> {
         ptars_core::binary_array_to_record_batch_direct(binary, &self.descriptor, &self.config)
             .map_err(|e| PtarsError::Decode(e.to_string()))
     }
