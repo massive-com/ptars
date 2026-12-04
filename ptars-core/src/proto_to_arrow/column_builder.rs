@@ -27,19 +27,15 @@ pub(super) struct ByteColumn {
     values: Vec<u8>,
     nulls: NullBufferBuilder,
     large: bool,
-    /// Value bytes to reserve per row, as in [`Self::with_value_capacity`].
+    /// Value bytes to reserve per row, as in [`Self::with_capacity`].
     value_bytes_per_row: usize,
 }
 
 impl ByteColumn {
-    /// Room for `rows` rows; the value bytes still grow as needed.
-    pub(super) fn with_capacity(large: bool, rows: usize) -> Self {
-        Self::with_value_capacity(large, rows, 0)
-    }
-
-    /// Room for `rows` rows of `value_bytes_per_row` bytes each; longer
-    /// values still fit, the value bytes grow as needed.
-    fn with_value_capacity(large: bool, rows: usize, value_bytes_per_row: usize) -> Self {
+    /// Room for `rows` rows of `value_bytes_per_row` bytes each, see
+    /// [`crate::PtarsConfig::binary_capacity`]; longer values still fit, the
+    /// value bytes grow as needed.
+    pub(super) fn with_capacity(large: bool, rows: usize, value_bytes_per_row: usize) -> Self {
         let mut offsets = Vec::with_capacity(rows + 1);
         offsets.push(0);
         Self {
@@ -131,11 +127,7 @@ impl StringColumn {
     /// Room for `rows` rows of `value_bytes_per_row` bytes each, see
     /// [`crate::PtarsConfig::string_capacity`].
     pub(super) fn with_capacity(large: bool, rows: usize, value_bytes_per_row: usize) -> Self {
-        Self(ByteColumn::with_value_capacity(
-            large,
-            rows,
-            value_bytes_per_row,
-        ))
+        Self(ByteColumn::with_capacity(large, rows, value_bytes_per_row))
     }
 
     #[inline]

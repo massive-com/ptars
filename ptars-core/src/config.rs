@@ -118,6 +118,11 @@ pub struct PtarsConfig {
     /// string wrapper and enum name. Default: 0
     pub string_capacity: usize,
 
+    /// Bytes to reserve per row for the values of each singular bytes field,
+    /// bytes wrapper, binary enum name and message decoded as raw bytes.
+    /// Default: 0
+    pub binary_capacity: usize,
+
     /// Settings that differ per field, by dot-separated path in the message.
     /// Unknown paths are ignored. Default: empty
     pub fields: BTreeMap<String, PtarsFieldConfig>,
@@ -160,6 +165,8 @@ pub struct PtarsFieldConfig {
     pub strict_wire_types: Option<bool>,
     /// See [`PtarsConfig::string_capacity`].
     pub string_capacity: Option<usize>,
+    /// See [`PtarsConfig::binary_capacity`].
+    pub binary_capacity: Option<usize>,
 }
 
 impl Default for PtarsConfig {
@@ -182,6 +189,7 @@ impl Default for PtarsConfig {
             confluent_wire_policy: ConfluentWirePolicy::default(),
             strict_wire_types: false,
             string_capacity: 0,
+            binary_capacity: 0,
             fields: BTreeMap::new(),
         }
     }
@@ -296,6 +304,12 @@ impl PtarsConfig {
         self
     }
 
+    /// Set the bytes to reserve per row for each binary column's values.
+    pub fn with_binary_capacity(mut self, bytes_per_row: usize) -> Self {
+        self.binary_capacity = bytes_per_row;
+        self
+    }
+
     /// Set the settings that differ for the field at `path`, see [`Self::fields`].
     pub fn with_field(mut self, path: &str, field: PtarsFieldConfig) -> Self {
         self.fields.insert(path.to_string(), field);
@@ -322,6 +336,7 @@ impl PtarsConfig {
             enum_repr,
             strict_wire_types,
             string_capacity,
+            binary_capacity,
         } = field.clone();
         Self {
             timestamp_tz: timestamp_tz.unwrap_or_else(|| self.timestamp_tz.clone()),
@@ -341,6 +356,7 @@ impl PtarsConfig {
             confluent_wire_policy: self.confluent_wire_policy,
             strict_wire_types: strict_wire_types.unwrap_or(self.strict_wire_types),
             string_capacity: string_capacity.unwrap_or(self.string_capacity),
+            binary_capacity: binary_capacity.unwrap_or(self.binary_capacity),
             fields: BTreeMap::new(),
         }
     }

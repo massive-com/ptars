@@ -2410,7 +2410,7 @@ fn build_field_decoder(
             builder: string_column_with(config, capacity),
         }),
         Kind::Bytes => direct(FieldDecoder::Bytes {
-            builder: ByteColumn::with_capacity(config.use_large_binary, capacity),
+            builder: byte_column_with(config, capacity),
         }),
         Kind::Enum(enum_desc) => match config.enum_repr {
             EnumRepr::Int32 => direct(FieldDecoder::EnumInt32 {
@@ -2422,7 +2422,7 @@ fn build_field_decoder(
                 enum_names: plan.enum_names(),
             }),
             EnumRepr::Binary => direct(FieldDecoder::EnumBinary {
-                builder: ByteColumn::with_capacity(config.use_large_binary, capacity),
+                builder: byte_column_with(config, capacity),
                 enum_names: plan.enum_names(),
             }),
         },
@@ -2432,6 +2432,10 @@ fn build_field_decoder(
 
 fn string_column_with(config: &PtarsConfig, capacity: usize) -> StringColumn {
     StringColumn::with_capacity(config.use_large_string, capacity, config.string_capacity)
+}
+
+fn byte_column_with(config: &PtarsConfig, capacity: usize) -> ByteColumn {
+    ByteColumn::with_capacity(config.use_large_binary, capacity, config.binary_capacity)
 }
 
 fn build_message_field_decoder(
@@ -2451,7 +2455,7 @@ fn build_message_field_decoder(
         }
         NestedMessage::Raw => {
             return direct(FieldDecoder::Bytes {
-                builder: ByteColumn::with_capacity(config.use_large_binary, capacity),
+                builder: byte_column_with(config, capacity),
             })
         }
     };
@@ -2509,7 +2513,7 @@ fn build_message_field_decoder(
             builder: string_column_with(config, capacity),
         }),
         WellKnown::BytesValue => direct(FieldDecoder::WrapperBytes {
-            builder: ByteColumn::with_capacity(config.use_large_binary, capacity),
+            builder: byte_column_with(config, capacity),
         }),
     }
 }

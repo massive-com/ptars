@@ -6183,8 +6183,9 @@ mod tests {
 
     /// A decoder reused through `finish_batch`, and a decoder built from a
     /// `MessagePlan`, give each batch what a fresh decoder would: nested
-    /// messages, lists of both offset sizes, maps, strings longer than their
-    /// field's `string_capacity`, and an empty batch.
+    /// messages, lists of both offset sizes, maps, strings and bytes longer
+    /// than their field's `string_capacity` or `binary_capacity`, and an empty
+    /// batch.
     #[test]
     fn test_finish_batch_matches_fresh_decoder() {
         let merge = merge_fixture();
@@ -6198,8 +6199,8 @@ mod tests {
         };
         let (_pool, map) = create_map_descriptor(Type::String, Type::Int32);
         let strict = PtarsConfig::default().with_strict_wire_types(true);
-        let short_strings = string_capacities(&["f13", "inner.s"], 1);
-        for config in [PtarsConfig::default(), large_lists, strict, short_strings] {
+        let short_values = string_capacities(&["f13", "inner.s"], 1).with_binary_capacity(1);
+        for config in [PtarsConfig::default(), large_lists, strict, short_values] {
             for (descriptor, batches) in [
                 (
                     merge.clone(),
@@ -6258,6 +6259,28 @@ mod tests {
             },
         );
         assert_eq!(reserved(&deeper), [false, false]);
+    }
+
+    /// `binary_capacity` reserves a bytes field's value bytes, set for all
+    /// fields or for one by its path; `string_capacity` doesn't.
+    #[test]
+    fn test_binary_capacity() {
+        let reserved = |config: &PtarsConfig| {
+            let batch = decode_merge_samples(config);
+            let column = batch.column_by_name("f14").unwrap();
+            column.as_binary::<i32>().values().capacity() >= 4 * 32
+        };
+        let bytes = PtarsFieldConfig {
+            binary_capacity: Some(32),
+            ..PtarsFieldConfig::default()
+        };
+        assert!(!reserved(&PtarsConfig::default()));
+        assert!(!reserved(&PtarsConfig::default().with_string_capacity(32)));
+        assert!(reserved(&PtarsConfig::default().with_binary_capacity(32)));
+        assert!(reserved(&PtarsConfig::default().with_field("f14", bytes)));
+        let batch = decode_merge_samples(&PtarsConfig::default().with_binary_capacity(32));
+        let strings = batch.column_by_name("f13").unwrap().as_string::<i32>();
+        assert!(strings.values().capacity() < 4 * 32);
     }
 
     /// Any setting can differ for one field: here the type of one string
