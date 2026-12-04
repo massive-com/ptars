@@ -94,6 +94,15 @@ fn pool() -> DescriptorPool {
                     field("kind", 10, Type::Int32),
                 ],
             ),
+            // Fixed 16-byte values in bytes fields: a UUID and a decimal128.
+            message(
+                "Ids",
+                vec![
+                    field("id", 1, Type::Bytes),
+                    field("amount", 2, Type::Bytes),
+                    field("event_time", 3, Type::Int64),
+                ],
+            ),
         ],
         ..Default::default()
     };
@@ -150,6 +159,17 @@ fn nested(descriptor: &MessageDescriptor, i: usize) -> Vec<u8> {
     m.encode_to_vec()
 }
 
+fn ids(descriptor: &MessageDescriptor, i: usize) -> Vec<u8> {
+    let mut m = DynamicMessage::new(descriptor.clone());
+    // Spread over all 16 bytes, like a random UUID.
+    let id = (i as u128 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835);
+    let amount = 1_000_000_000_000_000_000_i128 + (i % 997) as i128 * 10_000_000_000_000;
+    m.set_field_by_name("id", Value::Bytes(id.to_be_bytes().to_vec().into()));
+    m.set_field_by_name("amount", Value::Bytes(amount.to_be_bytes().to_vec().into()));
+    m.set_field_by_name("event_time", Value::I64(time(i)));
+    m.encode_to_vec()
+}
+
 fn decode_rows(decoder: &mut MessageDecoder, messages: &[&[u8]]) -> Result<(), prost::DecodeError> {
     for message in messages {
         decoder.decode_row(message)?;
@@ -157,25 +177,19 @@ fn decode_rows(decoder: &mut MessageDecoder, messages: &[&[u8]]) -> Result<(), p
     Ok(())
 }
 
-/// `string`: the path of the message's string field, if it decodes one.
+/// `reserved`: a bench id and a config reserving value bytes for the
+/// message's string or bytes fields, if it has any.
 fn bench_shape(
     c: &mut Criterion,
     name: &str,
     descriptor: &MessageDescriptor,
     writer: &MessageDescriptor,
     encode: fn(&MessageDescriptor, usize) -> Vec<u8>,
-    string: Option<&str>,
+    reserved: Option<(&str, PtarsConfig)>,
 ) {
     let config = PtarsConfig::default();
     let strict = PtarsConfig::default().with_strict_wire_types(true);
-    // Room for every name in `NAMES`.
-    let strings = string.map(|path| {
-        let field = PtarsFieldConfig {
-            string_capacity: Some(8),
-            ..PtarsFieldConfig::default()
-        };
-        MessagePlan::new(descriptor, &config.clone().with_field(path, field))
-    });
+    let reserved = reserved.map(|(id, config)| (id, MessagePlan::new(descriptor, &config)));
     let mut group = c.benchmark_group(name);
     for n in BATCH_SIZES {
         let owned: Vec<Vec<u8>> = (0..n).map(|i| encode(writer, i)).collect();
@@ -213,18 +227,14 @@ fn bench_shape(
                 decoder.finish()
             });
         });
-        if let Some(strings) = &strings {
-            group.bench_with_input(
-                BenchmarkId::new("plan_decode_row_strings", n),
-                &messages,
-                |b, m| {
-                    b.iter(|| {
-                        let mut decoder = strings.build_decoder(n);
-                        decode_rows(&mut decoder, m).unwrap();
-                        decoder.finish()
-                    });
-                },
-            );
+        if let Some((id, reserved)) = &reserved {
+            group.bench_with_input(BenchmarkId::new(*id, n), &messages, |b, m| {
+                b.iter(|| {
+                    let mut decoder = reserved.build_decoder(n);
+                    decode_rows(&mut decoder, m).unwrap();
+                    decoder.finish()
+                });
+            });
         }
         group.bench_with_input(BenchmarkId::new("reuse", n), &messages, |b, m| {
             let mut decoder = MessageDecoder::with_capacity(descriptor, &config, n);
@@ -248,26 +258,40 @@ fn bench_shape(
 
 fn bench_decode(c: &mut Criterion) {
     let pool = pool();
-    for (name, message, writer, encode, string) in [
+    // Room for every name in `NAMES`.
+    let strings = |path: &str| {
+        let field = PtarsFieldConfig {
+            string_capacity: Some(8),
+            ..PtarsFieldConfig::default()
+        };
+        let config = PtarsConfig::default().with_field(path, field);
+        Some(("plan_decode_row_strings", config))
+    };
+    let bytes = Some((
+        "plan_decode_row_bytes",
+        PtarsConfig::default().with_binary_capacity(16),
+    ));
+    for (name, message, writer, encode, reserved) in [
         (
             "flat",
             "bench.Flat",
             "bench.Flat",
             flat as fn(&MessageDescriptor, usize) -> Vec<u8>,
-            Some("name"),
+            strings("name"),
         ),
         (
             "nested",
             "bench.Nested",
             "bench.Nested",
             nested,
-            Some("base.name"),
+            strings("base.name"),
         ),
         ("unknown", "bench.FlatSubset", "bench.Flat", flat, None),
+        ("ids", "bench.Ids", "bench.Ids", ids, bytes),
     ] {
         let descriptor = pool.get_message_by_name(message).unwrap();
         let writer = pool.get_message_by_name(writer).unwrap();
-        bench_shape(c, name, &descriptor, &writer, encode, string);
+        bench_shape(c, name, &descriptor, &writer, encode, reserved);
     }
 }
 
