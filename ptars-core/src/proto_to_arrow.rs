@@ -2443,22 +2443,33 @@ fn build_message_field_decoder(
     config: &PtarsConfig,
     capacity: usize,
 ) -> (FieldDecoder, FieldFlags) {
-    let direct = |decoder| (decoder, FieldFlags::empty());
-    let buffered = |decoder| (decoder, FieldFlags::BUFFERED);
-    let well_known = match message {
-        NestedMessage::WellKnown(well_known) => *well_known,
-        NestedMessage::Planned(plan) => {
-            return buffered(FieldDecoder::Message {
+    match message {
+        NestedMessage::WellKnown(well_known) => {
+            build_well_known_decoder(*well_known, config, capacity)
+        }
+        NestedMessage::Planned(plan) => (
+            FieldDecoder::Message {
                 sub_decoder: Box::new(plan.build_decoder(capacity)),
                 is_valid: BooleanBuilder::with_capacity(capacity),
-            })
-        }
-        NestedMessage::Raw => {
-            return direct(FieldDecoder::Bytes {
+            },
+            FieldFlags::BUFFERED,
+        ),
+        NestedMessage::Raw => (
+            FieldDecoder::Bytes {
                 builder: byte_column_with(config, capacity),
-            })
-        }
-    };
+            },
+            FieldFlags::empty(),
+        ),
+    }
+}
+
+fn build_well_known_decoder(
+    well_known: WellKnown,
+    config: &PtarsConfig,
+    capacity: usize,
+) -> (FieldDecoder, FieldFlags) {
+    let direct = |decoder| (decoder, FieldFlags::empty());
+    let buffered = |decoder| (decoder, FieldFlags::BUFFERED);
     match well_known {
         WellKnown::Timestamp => buffered(FieldDecoder::Timestamp {
             seconds: 0,
