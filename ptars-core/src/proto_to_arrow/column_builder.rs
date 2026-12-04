@@ -27,18 +27,27 @@ pub(super) struct ByteColumn {
     values: Vec<u8>,
     nulls: NullBufferBuilder,
     large: bool,
+    /// Value bytes to reserve per row, as in [`Self::with_value_capacity`].
+    value_bytes_per_row: usize,
 }
 
 impl ByteColumn {
     /// Room for `rows` rows; the value bytes still grow as needed.
     pub(super) fn with_capacity(large: bool, rows: usize) -> Self {
+        Self::with_value_capacity(large, rows, 0)
+    }
+
+    /// Room for `rows` rows of `value_bytes_per_row` bytes each; longer
+    /// values still fit, the value bytes grow as needed.
+    fn with_value_capacity(large: bool, rows: usize, value_bytes_per_row: usize) -> Self {
         let mut offsets = Vec::with_capacity(rows + 1);
         offsets.push(0);
         Self {
             offsets,
-            values: Vec::new(),
+            values: Vec::with_capacity(rows.saturating_mul(value_bytes_per_row)),
             nulls: NullBufferBuilder::new(rows),
             large,
+            value_bytes_per_row,
         }
     }
 
@@ -99,7 +108,8 @@ impl ByteColumn {
         let mut next_offsets = Vec::with_capacity(capacity + 1);
         next_offsets.push(0);
         let offsets = std::mem::replace(&mut self.offsets, next_offsets);
-        let values = Buffer::from_vec(std::mem::take(&mut self.values));
+        let next_values = Vec::with_capacity(capacity.saturating_mul(self.value_bytes_per_row));
+        let values = Buffer::from_vec(std::mem::replace(&mut self.values, next_values));
         (offsets, values, self.nulls.finish())
     }
 }
@@ -118,8 +128,14 @@ fn narrow_offsets(offsets: Vec<i64>) -> OffsetBuffer<i32> {
 pub(super) struct StringColumn(ByteColumn);
 
 impl StringColumn {
-    pub(super) fn with_capacity(large: bool, rows: usize) -> Self {
-        Self(ByteColumn::with_capacity(large, rows))
+    /// Room for `rows` rows of `value_bytes_per_row` bytes each, see
+    /// [`crate::PtarsConfig::string_capacity`].
+    pub(super) fn with_capacity(large: bool, rows: usize, value_bytes_per_row: usize) -> Self {
+        Self(ByteColumn::with_value_capacity(
+            large,
+            rows,
+            value_bytes_per_row,
+        ))
     }
 
     #[inline]

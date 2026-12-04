@@ -1,13 +1,14 @@
 #[cfg(test)]
 mod tests {
     use crate::arrow_to_proto::record_batch_to_array;
-    use crate::config::{EnumRepr, PtarsConfig};
+    use crate::config::{EnumRepr, PtarsConfig, PtarsFieldConfig};
     use crate::proto_to_arrow::{
         binary_array_to_record_batch_direct, messages_to_record_batch,
         messages_to_record_batch_with_config, MessageDecoder, MessagePlan,
     };
-    use arrow::array::Array;
-    use arrow_array::BinaryArray;
+    use arrow::array::{Array, AsArray};
+    use arrow_array::{BinaryArray, RecordBatch};
+    use arrow_schema::DataType;
     use prost::Message;
     use prost_reflect::prost_types::{
         field_descriptor_proto::{Label, Type},
@@ -6077,7 +6078,7 @@ mod tests {
         descriptor: &MessageDescriptor,
         rows: &[T],
         config: &PtarsConfig,
-    ) -> arrow_array::RecordBatch {
+    ) -> RecordBatch {
         let array = BinaryArray::from_iter_values(rows);
         binary_array_to_record_batch_direct(&array, descriptor, config).unwrap()
     }
@@ -6182,7 +6183,8 @@ mod tests {
 
     /// A decoder reused through `finish_batch`, and a decoder built from a
     /// `MessagePlan`, give each batch what a fresh decoder would: nested
-    /// messages, lists of both offset sizes, maps and an empty batch.
+    /// messages, lists of both offset sizes, maps, strings longer than their
+    /// field's `string_capacity`, and an empty batch.
     #[test]
     fn test_finish_batch_matches_fresh_decoder() {
         let merge = merge_fixture();
@@ -6196,7 +6198,8 @@ mod tests {
         };
         let (_pool, map) = create_map_descriptor(Type::String, Type::Int32);
         let strict = PtarsConfig::default().with_strict_wire_types(true);
-        for config in [PtarsConfig::default(), large_lists, strict] {
+        let short_strings = string_capacities(&["f13", "inner.s"], 1);
+        for config in [PtarsConfig::default(), large_lists, strict, short_strings] {
             for (descriptor, batches) in [
                 (
                     merge.clone(),
@@ -6224,6 +6227,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A field's `string_capacity` entry reserves its value bytes, found by its
+    /// path at the top level and inside a nested message; an entry for a
+    /// message field applies to the fields nested in it.
+    #[test]
+    fn test_field_string_capacity() {
+        let reserved = |config: &PtarsConfig| {
+            let batch = decode_merge_samples(config);
+            let inner = batch.column_by_name("inner").unwrap().as_struct();
+            [
+                batch.column_by_name("f13").unwrap(),
+                inner.column_by_name("s").unwrap(),
+            ]
+            .map(|strings| strings.as_string::<i32>().values().capacity() >= 4 * 32)
+        };
+        assert_eq!(reserved(&PtarsConfig::default()), [false, false]);
+        assert_eq!(
+            reserved(&string_capacities(&["f13", "inner.s"], 32)),
+            [true, true]
+        );
+        assert_eq!(reserved(&string_capacities(&["inner"], 32)), [false, true]);
+        // A deeper entry replaces its message field's setting.
+        let deeper = string_capacities(&["inner"], 32).with_field(
+            "inner.s",
+            PtarsFieldConfig {
+                string_capacity: Some(0),
+                ..PtarsFieldConfig::default()
+            },
+        );
+        assert_eq!(reserved(&deeper), [false, false]);
+    }
+
+    /// Any setting can differ for one field: here the type of one string
+    /// column and one binary column.
+    #[test]
+    fn test_field_config_overrides_one_column() {
+        let large = PtarsFieldConfig {
+            use_large_string: Some(true),
+            use_large_binary: Some(true),
+            ..PtarsFieldConfig::default()
+        };
+        let config = PtarsConfig {
+            enum_repr: EnumRepr::Binary,
+            ..PtarsConfig::default()
+        };
+        let config = config
+            .with_field("f13", large.clone())
+            .with_field("f14", large);
+        let batch = decode_merge_samples(&config);
+        let inner = batch.column_by_name("inner").unwrap().as_struct();
+        for (column, data_type) in [
+            (batch.column_by_name("f13"), DataType::LargeUtf8),
+            (inner.column_by_name("s"), DataType::Utf8),
+            (batch.column_by_name("f14"), DataType::LargeBinary),
+            (batch.column_by_name("color"), DataType::Binary),
+        ] {
+            assert_eq!(column.unwrap().data_type(), &data_type);
+        }
+    }
+
+    /// Four `merge_sample`s decoded with `config`, by a decoder sized for them.
+    fn decode_merge_samples(config: &PtarsConfig) -> RecordBatch {
+        let merge = merge_fixture();
+        let mut decoder = MessagePlan::new(&merge, config).build_decoder(4);
+        for seed in 0..4 {
+            let message = merge_sample(&merge, seed).encode_to_vec();
+            decoder.decode_row(&message).unwrap();
+        }
+        decoder.finish()
+    }
+
+    /// A config reserving `bytes` per row for each string field in `paths`,
+    /// or for the string fields nested in each message field there.
+    fn string_capacities(paths: &[&str], bytes: usize) -> PtarsConfig {
+        let field = PtarsFieldConfig {
+            string_capacity: Some(bytes),
+            ..PtarsFieldConfig::default()
+        };
+        paths.iter().fold(PtarsConfig::default(), |config, path| {
+            config.with_field(path, field.clone())
+        })
     }
 
     /// A proto3 message `test.{name}` with `fields`.

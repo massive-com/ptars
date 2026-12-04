@@ -8,7 +8,9 @@ use prost::Message;
 use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
 use prost_reflect::prost_types::{DescriptorProto, FieldDescriptorProto, FileDescriptorProto};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, Value};
-use ptars_core::{binary_array_to_record_batch_direct, MessageDecoder, MessagePlan, PtarsConfig};
+use ptars_core::{
+    binary_array_to_record_batch_direct, MessageDecoder, MessagePlan, PtarsConfig, PtarsFieldConfig,
+};
 
 const BATCH_SIZES: [usize; 4] = [1, 64, 1024, 8192];
 
@@ -155,15 +157,25 @@ fn decode_rows(decoder: &mut MessageDecoder, messages: &[&[u8]]) -> Result<(), p
     Ok(())
 }
 
+/// `string`: the path of the message's string field, if it decodes one.
 fn bench_shape(
     c: &mut Criterion,
     name: &str,
     descriptor: &MessageDescriptor,
     writer: &MessageDescriptor,
     encode: fn(&MessageDescriptor, usize) -> Vec<u8>,
+    string: Option<&str>,
 ) {
     let config = PtarsConfig::default();
     let strict = PtarsConfig::default().with_strict_wire_types(true);
+    // Room for every name in `NAMES`.
+    let strings = string.map(|path| {
+        let field = PtarsFieldConfig {
+            string_capacity: Some(8),
+            ..PtarsFieldConfig::default()
+        };
+        MessagePlan::new(descriptor, &config.clone().with_field(path, field))
+    });
     let mut group = c.benchmark_group(name);
     for n in BATCH_SIZES {
         let owned: Vec<Vec<u8>> = (0..n).map(|i| encode(writer, i)).collect();
@@ -201,6 +213,19 @@ fn bench_shape(
                 decoder.finish()
             });
         });
+        if let Some(strings) = &strings {
+            group.bench_with_input(
+                BenchmarkId::new("plan_decode_row_strings", n),
+                &messages,
+                |b, m| {
+                    b.iter(|| {
+                        let mut decoder = strings.build_decoder(n);
+                        decode_rows(&mut decoder, m).unwrap();
+                        decoder.finish()
+                    });
+                },
+            );
+        }
         group.bench_with_input(BenchmarkId::new("reuse", n), &messages, |b, m| {
             let mut decoder = MessageDecoder::with_capacity(descriptor, &config, n);
             b.iter(|| {
@@ -223,19 +248,26 @@ fn bench_shape(
 
 fn bench_decode(c: &mut Criterion) {
     let pool = pool();
-    for (name, message, writer, encode) in [
+    for (name, message, writer, encode, string) in [
         (
             "flat",
             "bench.Flat",
             "bench.Flat",
             flat as fn(&MessageDescriptor, usize) -> Vec<u8>,
+            Some("name"),
         ),
-        ("nested", "bench.Nested", "bench.Nested", nested),
-        ("unknown", "bench.FlatSubset", "bench.Flat", flat),
+        (
+            "nested",
+            "bench.Nested",
+            "bench.Nested",
+            nested,
+            Some("base.name"),
+        ),
+        ("unknown", "bench.FlatSubset", "bench.Flat", flat, None),
     ] {
         let descriptor = pool.get_message_by_name(message).unwrap();
         let writer = pool.get_message_by_name(writer).unwrap();
-        bench_shape(c, name, &descriptor, &writer, encode);
+        bench_shape(c, name, &descriptor, &writer, encode, string);
     }
 }
 

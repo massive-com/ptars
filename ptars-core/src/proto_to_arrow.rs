@@ -2288,8 +2288,8 @@ impl MessageDecoder {
                 .zip(&columns)
                 .map(|(field, column)| {
                     let nullable = match field.shape {
-                        FieldShape::List => plan.config.list_nullable,
-                        FieldShape::Map { .. } => plan.config.map_nullable,
+                        FieldShape::List => field.config(&plan.config).list_nullable,
+                        FieldShape::Map { .. } => field.config(&plan.config).map_nullable,
                         FieldShape::Singular => field.has_presence,
                     };
                     Field::new(field.field.name(), column.data_type().clone(), nullable)
@@ -2346,6 +2346,7 @@ fn build_field_decoder(
     config: &PtarsConfig,
     capacity: usize,
 ) -> (FieldDecoder, FieldFlags) {
+    let config = plan.config(config);
     match &plan.shape {
         FieldShape::Map { key, value } => {
             return (
@@ -2406,7 +2407,7 @@ fn build_field_decoder(
             builder: BooleanBuilder::with_capacity(capacity),
         }),
         Kind::String => direct(FieldDecoder::String {
-            builder: StringColumn::with_capacity(config.use_large_string, capacity),
+            builder: string_column_with(config, capacity),
         }),
         Kind::Bytes => direct(FieldDecoder::Bytes {
             builder: ByteColumn::with_capacity(config.use_large_binary, capacity),
@@ -2417,7 +2418,7 @@ fn build_field_decoder(
                 builder: PrimitiveBuilder::with_capacity(capacity),
             }),
             EnumRepr::String => direct(FieldDecoder::EnumString {
-                builder: StringColumn::with_capacity(config.use_large_string, capacity),
+                builder: string_column_with(config, capacity),
                 enum_names: plan.enum_names(),
             }),
             EnumRepr::Binary => direct(FieldDecoder::EnumBinary {
@@ -2427,6 +2428,10 @@ fn build_field_decoder(
         },
         Kind::Message(_) => build_message_field_decoder(plan.message(), config, capacity),
     }
+}
+
+fn string_column_with(config: &PtarsConfig, capacity: usize) -> StringColumn {
+    StringColumn::with_capacity(config.use_large_string, capacity, config.string_capacity)
 }
 
 fn build_message_field_decoder(
@@ -2501,7 +2506,7 @@ fn build_message_field_decoder(
             builder: BooleanBuilder::with_capacity(capacity),
         }),
         WellKnown::StringValue => direct(FieldDecoder::WrapperString {
-            builder: StringColumn::with_capacity(config.use_large_string, capacity),
+            builder: string_column_with(config, capacity),
         }),
         WellKnown::BytesValue => direct(FieldDecoder::WrapperBytes {
             builder: ByteColumn::with_capacity(config.use_large_binary, capacity),
