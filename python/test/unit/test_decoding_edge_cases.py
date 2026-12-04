@@ -252,6 +252,17 @@ class TestUtf8Strings:
             handler.list_to_record_batch([_tag(1, 2) + bytes([2, ord("a"), 0xC3])])
 
 
+class TestLengthPrefixes:
+    """A length prefix longer than the rest of the message is an error."""
+
+    @pytest.mark.parametrize("field", [1, 9], ids=["known", "unknown"])
+    def test_length_prefix_near_u64_max_is_rejected(self, simple_pool, field):
+        handler = simple_pool.get_for_message(SearchRequest.DESCRIPTOR)
+        u64_max = bytes([0xFF] * 9 + [0x01])
+        with pytest.raises(ValueError, match="unexpected EOF"):
+            handler.list_to_record_batch([_tag(field, 2) + u64_max + b"abc"])
+
+
 class TestRecursiveMessages:
     """A message type that contains itself decodes as raw protobuf bytes."""
 
