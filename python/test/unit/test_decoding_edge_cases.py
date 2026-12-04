@@ -11,6 +11,7 @@ import pytest
 from google.protobuf.duration_pb2 import Duration
 from google.protobuf.timestamp_pb2 import Timestamp
 from google.type.date_pb2 import Date
+from google.type.timeofday_pb2 import TimeOfDay
 
 from ptars import HandlerPool, PtarsConfig
 from ptars_protos import bench_pb2, proto2_pb2, simple_pb2
@@ -22,6 +23,7 @@ from ptars_protos.simple_pb2 import (
     WithDate,
     WithDuration,
     WithFixedWidthKeyMaps,
+    WithTimeOfDay,
     WithTimestamp,
 )
 
@@ -125,6 +127,12 @@ class TestPartialDates:
     ):
         assert self._date(simple_pool, **kwargs) == datetime.date(1970, 1, 1)
 
+    def test_days_without_a_calendar_date_encode_as_the_empty_date(self, simple_pool):
+        days = pa.array([100_000_000, 2**31 - 1, -(2**31)], pa.date32())
+        batch = pa.record_batch([days], ["date"])
+        messages = simple_pool.record_batch_to_messages(batch, WithDate.DESCRIPTOR)
+        assert messages == [WithDate(date=Date())] * 3
+
 
 class TestFixedWidthMapKeys:
     """Maps keyed by fixed32/fixed64/sfixed32/sfixed64 decode their entries."""
@@ -193,6 +201,41 @@ class TestWrapperMerging:
         row = handler.list_to_record_batch([payload]).to_pylist()[0]
         values = {kind: row[f"wrapped_{kind}_value"] for kind in self.VALUES}
         assert values == self.VALUES
+
+
+class TestWellKnownMerging:
+    """A well-known type repeated in one message merges into the earlier one."""
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            (
+                WithTimestamp(timestamp=Timestamp(seconds=1, nanos=5)),
+                WithTimestamp(timestamp=Timestamp(seconds=2)),
+            ),
+            (
+                WithDuration(duration=Duration(seconds=1, nanos=5)),
+                WithDuration(duration=Duration(seconds=2)),
+            ),
+            (
+                WithDate(date=Date(year=2024, month=5, day=6)),
+                WithDate(date=Date(day=7)),
+            ),
+            (
+                WithTimeOfDay(time_of_day=TimeOfDay(hours=1, minutes=2)),
+                WithTimeOfDay(time_of_day=TimeOfDay(minutes=3)),
+            ),
+        ],
+    )
+    def test_repeated_occurrences_merge(self, first, second):
+        descriptor = first.DESCRIPTOR
+        merged = type(first)()
+        merged.MergeFrom(first)
+        merged.MergeFrom(second)
+        pool = HandlerPool([simple_pb2.DESCRIPTOR])
+        payload = first.SerializeToString() + second.SerializeToString()
+        batch = pool.get_for_message(descriptor).list_to_record_batch([payload])
+        assert pool.record_batch_to_messages(batch, descriptor) == [merged]
 
 
 def _tag(field_number: int, wire_type: int) -> bytes:

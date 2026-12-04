@@ -197,6 +197,9 @@ def test_arrow_to_proto(pool):
         ExampleMessage(int32_value=17, int64_value=117),
     ]
 
+    with pytest.raises(TypeError, match="Failed to convert record batch"):
+        handler.record_batch_to_array("not a record batch")
+
 
 def test_timestamp_missing(pool):
     handler = pool.get_for_message(simple_pb2.WithTimestamp.DESCRIPTOR)
@@ -465,6 +468,11 @@ def test_array_to_record_batch(pool):
     assert record_batch["query"].to_pylist() == ["hello", "world"]
     assert record_batch["page_number"].to_pylist() == [1, 2]
     assert record_batch["result_per_page"].to_pylist() == [10, 20]
+
+    large = handler.array_to_record_batch(binary_array.cast(pa.large_binary()))
+    assert large == record_batch
+    with pytest.raises(TypeError, match="binary or large_binary"):
+        handler.array_to_record_batch(pa.array(["not binary"]))
 
 
 def test_array_to_record_batch_roundtrip(pool):

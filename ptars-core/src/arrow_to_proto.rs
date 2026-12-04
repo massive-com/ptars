@@ -24,6 +24,15 @@ fn enum_number_from_name(name: &str, enum_descriptor: &EnumDescriptor) -> i32 {
         .unwrap_or(0)
 }
 
+/// As [`enum_number_from_name`], for a name stored as bytes ([`crate::EnumRepr::Binary`]).
+fn enum_number_from_bytes(name: &[u8], enum_descriptor: &EnumDescriptor) -> i32 {
+    match std::str::from_utf8(name) {
+        Ok(name) => enum_number_from_name(name, enum_descriptor),
+        // No declared name is invalid UTF-8, so this is an unknown name.
+        Err(_) => 0,
+    }
+}
+
 // Days from CE epoch to Unix epoch (1970-01-01)
 const CE_OFFSET: i32 = 719163;
 
@@ -216,7 +225,14 @@ fn encode_date_fields(days: i32, buf: &mut Vec<u8>) {
         // Special case: year=0, month=0, day=0 — all default, empty message
         return;
     }
-    let date = NaiveDate::from_num_days_from_ce_opt(days + CE_OFFSET).unwrap();
+    // A day chrono can't place (beyond about ±262,000 years) has no calendar date
+    // either: encode the empty date, as the decoder turns such dates into the epoch.
+    let Some(date) = days
+        .checked_add(CE_OFFSET)
+        .and_then(NaiveDate::from_num_days_from_ce_opt)
+    else {
+        return;
+    };
     let year = date.year();
     let month = date.month() as i32;
     let day = date.day() as i32;
@@ -1012,8 +1028,7 @@ impl MapValueEncoder<'_> {
             }
             Self::EnumBinary(col, ed) => {
                 if !col.is_null(idx) {
-                    let name = std::str::from_utf8(col.value(idx)).unwrap();
-                    let v = enum_number_from_name(name, ed);
+                    let v = enum_number_from_bytes(col.value(idx), ed);
                     if v != 0 {
                         prost::encoding::int32::encode(2, &v, buf);
                     }
@@ -1391,8 +1406,7 @@ impl FieldEncoder<'_> {
                 if col.is_null(idx) {
                     return;
                 }
-                let name = std::str::from_utf8(col.value(idx)).unwrap();
-                let val = enum_number_from_name(name, enum_descriptor);
+                let val = enum_number_from_bytes(col.value(idx), enum_descriptor);
                 if !has_presence && val == 0 {
                     return;
                 }
@@ -1659,8 +1673,7 @@ impl FieldEncoder<'_> {
                     if col.is_null(i) {
                         continue;
                     }
-                    let name = std::str::from_utf8(col.value(i)).unwrap();
-                    let v = enum_number_from_name(name, enum_descriptor);
+                    let v = enum_number_from_bytes(col.value(i), enum_descriptor);
                     encode_varint(v as u64, &mut packed);
                 }
                 if !packed.is_empty() {
