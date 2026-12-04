@@ -1,10 +1,11 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use arrow_schema::Fields;
 use prost_reflect::{FieldDescriptor, Kind, MessageDescriptor};
 
 use super::{build_field_decoder, DecoderState, EnumNames, FieldFlags, MessageDecoder, WireTypes};
-use crate::config::{EnumRepr, PtarsConfig};
+use crate::config::{EnumRepr, PtarsConfig, PtarsFieldConfig};
 
 /// Reads a [`MessageDescriptor`] and config once, so building a
 /// [`MessageDecoder`] from it is cheap. Its decoders share one [`Fields`]
@@ -22,6 +23,7 @@ pub(super) struct PlanParts {
     /// One per field that gets a column, in field order.
     pub(super) fields: Vec<FieldPlan>,
     pub(super) tag_map: Vec<Option<usize>>,
+    /// The message's settings; a field's own are [`FieldPlan::config`].
     pub(super) config: PtarsConfig,
     /// The fields of the decoded batches, built by the first of the plan's
     /// decoders to finish.
@@ -37,18 +39,24 @@ impl MessagePlan {
     /// decodes as the raw protobuf bytes of the nested message instead
     /// (`Binary`, or `List<Binary>` when repeated).
     pub fn new(descriptor: &MessageDescriptor, config: &PtarsConfig) -> Self {
-        Self::new_inner(descriptor, config, None)
+        Self::new_inner(descriptor, config, None, "", &config.fields)
     }
 
+    /// `config`: the message's settings.
     /// `parent`: the message types being planned around this one.
+    /// `path`, `fields`: see [`Ancestors`].
     fn new_inner(
         descriptor: &MessageDescriptor,
         config: &PtarsConfig,
         parent: Option<&Ancestors<'_>>,
+        path: &str,
+        fields: &BTreeMap<String, PtarsFieldConfig>,
     ) -> Self {
         let ancestors = Ancestors {
             message: descriptor,
             parent,
+            path,
+            fields,
         };
         // Sized up front: `filter_map` would make `collect` grow it.
         let mut fields = Vec::with_capacity(descriptor.fields().len());
@@ -102,6 +110,12 @@ impl MessagePlan {
 struct Ancestors<'a> {
     message: &'a MessageDescriptor,
     parent: Option<&'a Ancestors<'a>>,
+    /// What [`PtarsConfig::fields`] paths of `message`'s fields start with:
+    /// empty for the top-level message, `base.` for message field `base`. Only
+    /// kept while `fields` has entries.
+    path: &'a str,
+    /// The top-level message's [`PtarsConfig::fields`].
+    fields: &'a BTreeMap<String, PtarsFieldConfig>,
 }
 
 impl Ancestors<'_> {
@@ -125,6 +139,9 @@ pub(super) struct FieldPlan {
     pub(super) has_presence: bool,
     /// See [`DecoderState::wire_types`].
     pub(super) wire_types: WireTypes,
+    /// The field's settings when [`PtarsConfig::fields`] has an entry for it,
+    /// see [`Self::config`].
+    own_config: Option<Box<PtarsConfig>>,
 }
 
 #[derive(Debug)]
@@ -189,19 +206,37 @@ impl WellKnown {
 }
 
 impl FieldPlan {
-    /// The plan of `field`, unless it's a map whose entry lacks a key or value.
+    /// The plan of `field` of a message whose settings are `config`, unless
+    /// it's a map whose entry lacks a key or value.
     fn resolve(
         field: FieldDescriptor,
         config: &PtarsConfig,
         ancestors: &Ancestors<'_>,
     ) -> Option<Self> {
+        // The field's own settings, if it has an entry, and the path of the
+        // fields nested in it: built only when some field has an entry.
+        let (own_config, nested_path) = if ancestors.fields.is_empty() {
+            (None, String::new())
+        } else {
+            let path = format!("{}{}", ancestors.path, field.name());
+            let own = ancestors.fields.get(&path);
+            let own = own.map(|entry| Box::new(config.with_overrides(entry)));
+            (own, path + ".")
+        };
+        let config = own_config.as_deref().unwrap_or(config);
         let kind = field.kind();
         let shape = if field.is_map() {
             let Kind::Message(entry) = &kind else {
                 return None;
             };
-            let key = Self::resolve(entry.get_field_by_name("key")?, config, ancestors)?;
-            let value = Self::resolve(entry.get_field_by_name("value")?, config, ancestors)?;
+            let entry_ancestors = Ancestors {
+                message: entry,
+                parent: Some(ancestors),
+                path: &nested_path,
+                fields: ancestors.fields,
+            };
+            let key = Self::resolve(entry.get_field_by_name("key")?, config, &entry_ancestors)?;
+            let value = Self::resolve(entry.get_field_by_name("value")?, config, &entry_ancestors)?;
             FieldShape::Map {
                 key: Box::new(key),
                 value: Box::new(value),
@@ -220,6 +255,8 @@ impl FieldPlan {
                         message,
                         config,
                         Some(ancestors),
+                        &nested_path,
+                        ancestors.fields,
                     )),
                 })
             }
@@ -231,19 +268,26 @@ impl FieldPlan {
             }
             _ => None,
         };
+        let wire_types = if config.strict_wire_types {
+            WireTypes::of(&field)
+        } else {
+            WireTypes::ALL
+        };
         Some(Self {
-            wire_types: if config.strict_wire_types {
-                WireTypes::of(&field)
-            } else {
-                WireTypes::ALL
-            },
+            wire_types,
             has_presence: field.supports_presence(),
+            own_config,
             field,
             kind,
             shape,
             message,
             enum_names,
         })
+    }
+
+    /// The settings of this field of a message whose settings are `message`.
+    pub(super) fn config<'a>(&'a self, message: &'a PtarsConfig) -> &'a PtarsConfig {
+        self.own_config.as_deref().unwrap_or(message)
     }
 
     /// How this message field decodes.

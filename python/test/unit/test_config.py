@@ -268,13 +268,27 @@ class TestTimeOfDayConfig:
         messages = [
             WithTimeOfDay(
                 time_of_day=TimeOfDay(hours=1, minutes=2, seconds=3, nanos=500_000_000)
-            )
+            ),
+            WithTimeOfDay(),
         ]
         batch = pool.messages_to_record_batch(messages, WithTimeOfDay.DESCRIPTOR)
         assert batch.schema.field("time_of_day").type == pa.time32("ms")
+        assert batch["time_of_day"].is_null().to_pylist() == [False, True]
         # Roundtrip preserves millisecond precision
         messages_back = pool.record_batch_to_messages(batch, WithTimeOfDay.DESCRIPTOR)
         assert messages_back == messages
+
+    def test_time_of_day_milliseconds_saturate(self):
+        """Times outside Time32's int32 range saturate."""
+        config = PtarsConfig(time_unit="ms")
+        pool = HandlerPool([DESCRIPTOR], config=config)
+        messages = [
+            WithTimeOfDay(time_of_day=TimeOfDay(hours=1000)),
+            WithTimeOfDay(time_of_day=TimeOfDay(hours=-1000)),
+        ]
+        batch = pool.messages_to_record_batch(messages, WithTimeOfDay.DESCRIPTOR)
+        values = batch["time_of_day"].cast(pa.int32()).to_pylist()
+        assert values == [2**31 - 1, -(2**31)]
 
     def test_time_of_day_seconds(self):
         """Second time config."""

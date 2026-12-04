@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Time unit for timestamp, time of day and duration values.
@@ -112,6 +113,60 @@ pub struct PtarsConfig {
     /// use is a decode error, as in prost. Otherwise the field is skipped
     /// like an unknown one. Default: false
     pub strict_wire_types: bool,
+
+    /// Bytes to reserve per row for the values of each singular string field,
+    /// string wrapper and enum name. Default: 0
+    pub string_capacity: usize,
+
+    /// Bytes to reserve per row for the values of each singular bytes field,
+    /// bytes wrapper, binary enum name and message decoded as raw bytes.
+    /// Default: 0
+    pub binary_capacity: usize,
+
+    /// Settings that differ per field, by dot-separated path in the message.
+    /// Unknown paths are ignored. Default: empty
+    pub fields: BTreeMap<String, PtarsFieldConfig>,
+}
+
+/// The settings of [`PtarsConfig`] that differ for one field, in
+/// [`PtarsConfig::fields`]. Each one set replaces the enclosing message's for
+/// the field, and for every field nested in it unless a deeper entry sets it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PtarsFieldConfig {
+    /// See [`PtarsConfig::timestamp_tz`].
+    pub timestamp_tz: Option<Option<Arc<str>>>,
+    /// See [`PtarsConfig::timestamp_unit`].
+    pub timestamp_unit: Option<TimeUnit>,
+    /// See [`PtarsConfig::time_unit`].
+    pub time_unit: Option<TimeUnit>,
+    /// See [`PtarsConfig::duration_unit`].
+    pub duration_unit: Option<TimeUnit>,
+    /// See [`PtarsConfig::list_value_name`].
+    pub list_value_name: Option<Arc<str>>,
+    /// See [`PtarsConfig::map_value_name`].
+    pub map_value_name: Option<Arc<str>>,
+    /// See [`PtarsConfig::list_nullable`].
+    pub list_nullable: Option<bool>,
+    /// See [`PtarsConfig::map_nullable`].
+    pub map_nullable: Option<bool>,
+    /// See [`PtarsConfig::list_value_nullable`].
+    pub list_value_nullable: Option<bool>,
+    /// See [`PtarsConfig::map_value_nullable`].
+    pub map_value_nullable: Option<bool>,
+    /// See [`PtarsConfig::use_large_string`].
+    pub use_large_string: Option<bool>,
+    /// See [`PtarsConfig::use_large_binary`].
+    pub use_large_binary: Option<bool>,
+    /// See [`PtarsConfig::use_large_list`].
+    pub use_large_list: Option<bool>,
+    /// See [`PtarsConfig::enum_repr`].
+    pub enum_repr: Option<EnumRepr>,
+    /// See [`PtarsConfig::strict_wire_types`].
+    pub strict_wire_types: Option<bool>,
+    /// See [`PtarsConfig::string_capacity`].
+    pub string_capacity: Option<usize>,
+    /// See [`PtarsConfig::binary_capacity`].
+    pub binary_capacity: Option<usize>,
 }
 
 impl Default for PtarsConfig {
@@ -133,6 +188,9 @@ impl Default for PtarsConfig {
             enum_repr: EnumRepr::default(),
             confluent_wire_policy: ConfluentWirePolicy::default(),
             strict_wire_types: false,
+            string_capacity: 0,
+            binary_capacity: 0,
+            fields: BTreeMap::new(),
         }
     }
 }
@@ -238,6 +296,69 @@ impl PtarsConfig {
     pub fn with_strict_wire_types(mut self, strict: bool) -> Self {
         self.strict_wire_types = strict;
         self
+    }
+
+    /// Set the bytes to reserve per row for each string column's values.
+    pub fn with_string_capacity(mut self, bytes_per_row: usize) -> Self {
+        self.string_capacity = bytes_per_row;
+        self
+    }
+
+    /// Set the bytes to reserve per row for each binary column's values.
+    pub fn with_binary_capacity(mut self, bytes_per_row: usize) -> Self {
+        self.binary_capacity = bytes_per_row;
+        self
+    }
+
+    /// Set the settings that differ for the field at `path`, see [`Self::fields`].
+    pub fn with_field(mut self, path: &str, field: PtarsFieldConfig) -> Self {
+        self.fields.insert(path.to_string(), field);
+        self
+    }
+
+    /// This config with `field`'s settings in place of its own, and no
+    /// [`Self::fields`]: the config of a field with an entry there.
+    pub(crate) fn with_overrides(&self, field: &PtarsFieldConfig) -> Self {
+        let PtarsFieldConfig {
+            timestamp_tz,
+            timestamp_unit,
+            time_unit,
+            duration_unit,
+            list_value_name,
+            map_value_name,
+            list_nullable,
+            map_nullable,
+            list_value_nullable,
+            map_value_nullable,
+            use_large_string,
+            use_large_binary,
+            use_large_list,
+            enum_repr,
+            strict_wire_types,
+            string_capacity,
+            binary_capacity,
+        } = field.clone();
+        Self {
+            timestamp_tz: timestamp_tz.unwrap_or_else(|| self.timestamp_tz.clone()),
+            timestamp_unit: timestamp_unit.unwrap_or(self.timestamp_unit),
+            time_unit: time_unit.unwrap_or(self.time_unit),
+            duration_unit: duration_unit.unwrap_or(self.duration_unit),
+            list_value_name: list_value_name.unwrap_or_else(|| self.list_value_name.clone()),
+            map_value_name: map_value_name.unwrap_or_else(|| self.map_value_name.clone()),
+            list_nullable: list_nullable.unwrap_or(self.list_nullable),
+            map_nullable: map_nullable.unwrap_or(self.map_nullable),
+            list_value_nullable: list_value_nullable.unwrap_or(self.list_value_nullable),
+            map_value_nullable: map_value_nullable.unwrap_or(self.map_value_nullable),
+            use_large_string: use_large_string.unwrap_or(self.use_large_string),
+            use_large_binary: use_large_binary.unwrap_or(self.use_large_binary),
+            use_large_list: use_large_list.unwrap_or(self.use_large_list),
+            enum_repr: enum_repr.unwrap_or(self.enum_repr),
+            confluent_wire_policy: self.confluent_wire_policy,
+            strict_wire_types: strict_wire_types.unwrap_or(self.strict_wire_types),
+            string_capacity: string_capacity.unwrap_or(self.string_capacity),
+            binary_capacity: binary_capacity.unwrap_or(self.binary_capacity),
+            fields: BTreeMap::new(),
+        }
     }
 }
 

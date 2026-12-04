@@ -42,4 +42,4 @@ mod handler;
 pub use error::PtarsError;
 pub use handler::Handler;
 // Plain configuration types, free of arrow/prost types, shared with ptars-core.
-pub use ptars_core::{ConfluentWirePolicy, EnumRepr, PtarsConfig, TimeUnit};
+pub use ptars_core::{ConfluentWirePolicy, EnumRepr, PtarsConfig, PtarsFieldConfig, TimeUnit};
