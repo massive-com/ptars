@@ -78,7 +78,7 @@ protobuf==7.35.1
     #   ptars
 ptars==0.0.19
     # via -r docs/requirements.txt.in
-pyarrow==24.0.0
+pyarrow==26.0.1
     # via ptars
 pygments==2.20.0
     # via mkdocs-material
